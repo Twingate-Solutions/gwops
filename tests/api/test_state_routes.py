@@ -203,8 +203,45 @@ class TestStatus:
             deps.drops.count(DropReason.TOO_LONG)
             deps.drops.count(DropReason.TOO_LONG)
             counted = (await client.get("/status")).json()["shipper"]["dropped_lines"]
-        assert fresh == {"not_json": 0, "not_allowlisted": 0, "too_long": 0, "spool_failed": 0}
-        assert counted == {"not_json": 1, "not_allowlisted": 0, "too_long": 2, "spool_failed": 0}
+        assert fresh == {
+            "not_json": 0,
+            "not_allowlisted": 0,
+            "too_long": 0,
+            "spool_failed": 0,
+            "postgres_disabled": 0,
+        }
+        assert counted == {
+            "not_json": 1,
+            "not_allowlisted": 0,
+            "too_long": 2,
+            "spool_failed": 0,
+            "postgres_disabled": 0,
+        }
+
+    async def test_status_reports_postgres_withheld_lines_and_the_wire_format(
+        self, bundle: DepsBundle, tmp_path: Path
+    ) -> None:
+        spool = Spool(tmp_path / "spool", max_bytes=1024 * 1024)
+        deps = replace(bundle.deps, spool=spool, shipper=None, wire_format="gateway")
+        deps.drops.count(DropReason.POSTGRES_DISABLED)
+        deps.drops.count(DropReason.POSTGRES_DISABLED)
+        deps.drops.count_shim_failed()
+        async with _app_client(deps) as client:
+            shipper = (await client.get("/status")).json()["shipper"]
+        assert shipper["wire_format"] == "gateway"
+        assert shipper["shim_failed"] == 1
+        assert shipper["dropped_lines"]["postgres_disabled"] == 2
+        assert shipper["dropped_lines"]["not_allowlisted"] == 0
+
+    async def test_status_reports_the_legacy_wire_format_and_no_shim_failures_by_default(
+        self, bundle: DepsBundle, tmp_path: Path
+    ) -> None:
+        spool = Spool(tmp_path / "spool", max_bytes=1024 * 1024)
+        deps = replace(bundle.deps, spool=spool, shipper=None)
+        async with _app_client(deps) as client:
+            shipper = (await client.get("/status")).json()["shipper"]
+        assert shipper["wire_format"] == "legacy"
+        assert shipper["shim_failed"] == 0
 
     async def test_status_reports_spool_failures_and_enrich_failures(
         self, bundle: DepsBundle, tmp_path: Path
@@ -218,6 +255,28 @@ class TestStatus:
             shipper = (await client.get("/status")).json()["shipper"]
         assert shipper["dropped_lines"]["spool_failed"] == 1
         assert shipper["enrich_failed"] == 2
+
+    async def test_status_reports_unspliced_lines_outside_the_dropped_lines(
+        self, bundle: DepsBundle, tmp_path: Path
+    ) -> None:
+        spool = Spool(tmp_path / "spool", max_bytes=1024 * 1024)
+        deps = replace(bundle.deps, spool=spool, shipper=None)
+        deps.drops.count_unspliced()
+        deps.drops.count_unspliced()
+        deps.drops.count_unspliced()
+        async with _app_client(deps) as client:
+            shipper = (await client.get("/status")).json()["shipper"]
+        assert shipper["unspliced"] == 3
+        assert "unspliced" not in shipper["dropped_lines"]
+
+    async def test_status_reports_zero_unspliced_by_default(
+        self, bundle: DepsBundle, tmp_path: Path
+    ) -> None:
+        spool = Spool(tmp_path / "spool", max_bytes=1024 * 1024)
+        deps = replace(bundle.deps, spool=spool, shipper=None)
+        async with _app_client(deps) as client:
+            shipper = (await client.get("/status")).json()["shipper"]
+        assert shipper["unspliced"] == 0
 
     async def test_status_reports_enrichment_without_an_index(
         self, bundle: DepsBundle, tmp_path: Path
@@ -413,6 +472,19 @@ class TestOverlays:
         assert response.status_code == 422
         assert "receiver_url" in response.json()["detail"]
         assert bundle.store.list() == []
+
+    @pytest.mark.parametrize(
+        ("key", "value"), [("wire_format", "gateway"), ("ship_postgres", True)]
+    )
+    async def test_overlay_rejects_recording_keys_that_widen_what_leaves_the_container(
+        self, client: httpx.AsyncClient, bundle: DepsBundle, key: str, value: object
+    ) -> None:
+        response = await client.post("/overlays", json={"patch": {"recording": {key: value}}})
+        assert response.status_code == 422
+        assert f"recording.{key}" in response.json()["detail"]
+        assert "seed-only" in response.json()["detail"]
+        assert bundle.store.list() == []
+        assert bundle.reconciler.triggers == []
 
     async def test_overlay_still_allows_operational_recording_keys(
         self, client: httpx.AsyncClient

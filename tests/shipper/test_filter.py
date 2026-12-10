@@ -197,6 +197,7 @@ def test_drop_reason_keys() -> None:
         "not_allowlisted": 0,
         "too_long": 0,
         "spool_failed": 0,
+        "postgres_disabled": 0,
     }
 
 
@@ -234,3 +235,136 @@ def test_system_fields_returns_a_system_line_whole() -> None:
 )
 def test_system_fields_is_none_for_everything_else(line: bytes) -> None:
     assert system_fields(line) is None
+
+
+PG_EVENTS = [
+    "pg.connect",
+    "pg.disconnect",
+    "pg.cancel",
+    "pg.query",
+    "pg.parse",
+    "pg.bind",
+    "pg.execute",
+    "pg.function_call",
+    "pg.result",
+    "pg.ready",
+]
+
+CATEGORY_KEPT = [
+    pytest.param(
+        {"category": "session_recording", "asciicast": "x", "asciicast_final": True},
+        id="recording-final-true",
+    ),
+    pytest.param(
+        {"category": "session_recording", "asciicast": "x", "asciicast_final": False},
+        id="recording-final-false",
+    ),
+    pytest.param({"category": "session_recording", "asciicast": "x"}, id="recording-final-absent"),
+    pytest.param({"category": "session_recording", "asciicast": ""}, id="recording-empty-string"),
+    pytest.param(
+        {"category": "audit", "event": "API request completed", "version": "1"},
+        id="api-completed",
+    ),
+    pytest.param(
+        {"category": "audit", "event": "API request failed", "version": "1"}, id="api-failed"
+    ),
+    pytest.param(
+        {"category": "audit", "event": "API request completed", "version": "9"},
+        id="version-is-not-consulted",
+    ),
+]
+
+CATEGORY_DROPPED = [
+    pytest.param({"category": "audit", "event": "Channel opened"}, id="ssh-audit-event"),
+    pytest.param(
+        {"category": "audit", "event": "SSH connection established"}, id="ssh-audit-connection"
+    ),
+    pytest.param({"category": "system", "event": "ssh: handshake failed"}, id="ssh-error"),
+    pytest.param({"category": "session_recording"}, id="recording-no-asciicast"),
+    pytest.param({"category": "session_recording", "asciicast": 7}, id="recording-int-asciicast"),
+    pytest.param(
+        {"category": "session_recording", "asciicast": None}, id="recording-null-asciicast"
+    ),
+    pytest.param(
+        {"category": "audit", "event": "API request completed", "asciicast": "x"},
+        id="audit-with-asciicast",
+    ),
+    pytest.param({"category": "audit", "event": "pg.vacuum"}, id="unlisted-pg-event"),
+    pytest.param({"category": "audit", "event": "pg."}, id="bare-pg-prefix"),
+    pytest.param({"category": "audit"}, id="audit-no-event"),
+    pytest.param({"category": "other", "event": "API request completed"}, id="unknown-category"),
+    pytest.param({"event": "API request completed"}, id="no-category"),
+    pytest.param({"category": ["audit"], "event": "API request completed"}, id="list-category"),
+    pytest.param({"category": {"a": 1}, "event": "pg.query"}, id="object-category"),
+    pytest.param({"category": "audit", "event": ["API request completed"]}, id="list-event"),
+    pytest.param({"category": "audit", "event": {"a": 1}}, id="object-event"),
+    pytest.param({"category": "audit", "event": 5}, id="int-event"),
+    pytest.param({"category": "audit", "event": None}, id="null-event"),
+    pytest.param({"category": 1, "event": "API request completed"}, id="int-category"),
+]
+
+# A line with `logger` follows the logger-keyed rules whatever `category` and `event` say.
+LOGGER_WINS_DROPPED = [
+    pytest.param(
+        {"logger": "system", "message": "Starting", "category": "audit", "event": "pg.query"},
+        id="system-logger-with-pg-category",
+    ),
+    pytest.param(
+        {
+            "logger": "audit",
+            "message": "Channel opened",
+            "category": "audit",
+            "event": "API request completed",
+        },
+        id="ssh-audit-logger-with-api-event",
+    ),
+    pytest.param(
+        {"logger": "other", "category": "session_recording", "asciicast": "x"},
+        id="unknown-logger-with-recording-category",
+    ),
+]
+
+
+@pytest.mark.parametrize("postgres", [False, True])
+@pytest.mark.parametrize("obj", CATEGORY_KEPT)
+def test_category_keyed_shapes_are_kept_whatever_the_postgres_flag(
+    obj: dict[str, Any], postgres: bool
+) -> None:
+    assert classify(enc(obj), postgres=postgres) == Verdict(keep=True, reason=None, obj=obj)
+
+
+@pytest.mark.parametrize("postgres", [False, True])
+@pytest.mark.parametrize("obj", CATEGORY_DROPPED)
+def test_category_keyed_non_allowlisted_shapes_drop_as_not_allowlisted(
+    obj: dict[str, Any], postgres: bool
+) -> None:
+    verdict = classify(enc(obj), postgres=postgres)
+    assert verdict == Verdict(keep=False, reason=DropReason.NOT_ALLOWLISTED, obj=None)
+
+
+@pytest.mark.parametrize("event", PG_EVENTS)
+def test_a_postgres_event_is_kept_with_the_parsed_object_when_postgres_is_on(event: str) -> None:
+    obj = {"category": "audit", "event": event, "postgresql": {"user": "u"}}
+    assert classify(enc(obj), postgres=True) == Verdict(keep=True, reason=None, obj=obj)
+
+
+@pytest.mark.parametrize("event", PG_EVENTS)
+def test_a_postgres_event_drops_as_postgres_disabled_without_the_flag(event: str) -> None:
+    line = enc({"category": "audit", "event": event})
+    expected = Verdict(keep=False, reason=DropReason.POSTGRES_DISABLED, obj=None)
+    assert classify(line) == expected
+    assert classify(line, postgres=False) == expected
+
+
+@pytest.mark.parametrize("obj", LOGGER_WINS_DROPPED)
+@pytest.mark.parametrize("postgres", [False, True])
+def test_a_line_with_logger_and_category_follows_the_logger_rules_only(
+    obj: dict[str, Any], postgres: bool
+) -> None:
+    verdict = classify(enc(obj), postgres=postgres)
+    assert verdict == Verdict(keep=False, reason=DropReason.NOT_ALLOWLISTED, obj=None)
+
+
+def test_a_logger_keyed_kept_line_stays_kept_when_it_also_carries_a_category() -> None:
+    obj = {**AUTH, "category": "anything", "event": "pg.query"}
+    assert classify(enc(obj)) == Verdict(keep=True, reason=None, obj=obj)

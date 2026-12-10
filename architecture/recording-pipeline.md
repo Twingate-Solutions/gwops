@@ -2,25 +2,38 @@
 
 The gateway binary records interactive SSH and Kubernetes sessions and audits HTTP requests, but
 it has no delivery mechanism of its own: it writes everything to its stderr. When recording is
-enabled, gwops reads that stream, keeps the recording and audit lines, enriches web-app connection
-lines, stores them in a bounded on-disk spool, and POSTs them as NDJSON to an HTTP **recording
-receiver** you choose. Any service that implements the
+enabled, gwops reads that stream, keeps the recording and audit lines, adapts category-keyed lines
+for the receiver's wire format, enriches web-app connection lines, stores them in a bounded
+on-disk spool, and POSTs them as NDJSON to an HTTP **recording receiver** you choose. Any service that implements the
 [wire format](../reference/recording-wire-format.md) can be the receiver.
 
-Code: [`src/gwops/shipper/`](../src/gwops/shipper) (`filter.py`, `enrich.py`, `spool.py`,
-`ship.py`, `limits.py`, `counters.py`), `LineReader` and `_pump` in
+Code: [`src/gwops/shipper/`](../src/gwops/shipper) (`filter.py`, `wireformat.py`, `enrich.py`,
+`spool.py`, `ship.py`, `limits.py`, `counters.py`), `LineReader` and `_pump` in
 [`src/gwops/supervisor/process.py`](../src/gwops/supervisor/process.py), and `record` and
 `child_stderr` in [`src/gwops/supervisor/main.py`](../src/gwops/supervisor/main.py).
 
 ## Where the gateway writes
 
-The binary emits JSON log lines from three named loggers, interleaved on **stderr**:
+The binary emits JSON log lines of three kinds, interleaved on **stderr**, in two shapes.
+
+A **logger-keyed** line has a `logger` key and a `message`:
 
 | Logger | Carries |
 | --- | --- |
 | `system` | Operational logs: startup, listeners, certificate reloads, proxy errors, and one `Authenticated connection` line per authenticated client connection |
 | `audit` | Audit events: SSH connection established and closed, and per-request HTTP audit (`API request completed`, `API request failed`) for Kubernetes and web-app traffic |
 | `session_recording` | Session recordings: `session recording` segments and a final `session finished` line, each with an `asciicast` string |
+
+A **category-keyed** line has no `logger` key and no `message`. Its `category` and `event` identify
+it:
+
+| Category | Carries |
+| --- | --- |
+| `audit` | The same audit events, keyed by `event`, and PostgreSQL audit events (`pg.connect`, `pg.query`, `pg.bind` and the rest of the ten `pg.*` events) |
+| `session_recording` | Session recording segments, each with an `asciicast` string and an `asciicast_final` boolean that is `true` on the last segment |
+
+`system` lines, including `Authenticated connection`, are always logger-keyed. In a category-keyed
+line `version` is the schema version of the line (`"1"`), not the gateway version.
 
 The binary can route each logger to stderr, stdout or a file, but gwops renders no `log.*.output`
 setting, so all three stay on stderr. The renderer always sets the recording segment size
@@ -64,36 +77,47 @@ flowchart LR
     lr --> f[filter]
     f -->|not JSON| d2[drop: not_json]
     f -->|other shape| d3[drop: not_allowlisted]
-    f --> e[enrich web-app connection lines]
+    f -->|pg.* with PostgreSQL shipping off| d5[drop: postgres_disabled]
+    f --> w[legacy splice: category-keyed lines]
+    w --> e[enrich web-app connection lines]
     e --> sp[spool: /data/spool]
     sp -->|write failed| d4[drop: spool_failed]
     sp --> sh[shipper]
+    sh -->|pg.* with PostgreSQL shipping off| d6[withheld: postgres_disabled]
     sh --> rx[POST url/ingest]
 ```
 
-Each stderr line is framed, classified, optionally enriched, appended to the on-disk spool, and
-shipped in batches to the receiver's `/ingest` endpoint; every line that does not make it is
-counted by reason.
+Each stderr line is framed, classified, optionally spliced and enriched, appended to the on-disk
+spool, and shipped in batches to the receiver's `/ingest` endpoint; every line that does not make
+it is counted by reason. The order is: stderr, filter, legacy splice (`legacy` mode only), enrich,
+spool, shipper. The splice and the enrichment run before the spool, so the spooled bytes are the
+bytes that ship and a redelivered line is byte-identical.
 
-Recording is configured by three seed keys, read once at startup:
+Recording is configured by these seed keys, read once at startup:
 
 | Key | Meaning |
 | --- | --- |
 | `recording.enabled` | Default `false`. When `false` there is no spool, no shipper, and `/status` `shipper.mode` is `disabled`. |
 | `recording.receiver_url` | The receiver's base URL, `http://` or `https://`; any receiver that implements the wire format works. gwops POSTs to `<url with trailing / removed>/ingest`. Seed-only. |
 | `recording.spool_max_bytes` | Spool bound, default 256 MiB, minimum 16 MiB |
+| `recording.wire_format` | `legacy` (default) or `gateway`: whether category-keyed lines are spliced for a logger-keyed receiver. Seed-only. |
+| `recording.ship_postgres` | Default `false`. Ship PostgreSQL audit (`pg.*`) lines; needs `wire_format: gateway` and an `https://` receiver. Seed-only. |
 
 The bearer token is the `GWOPS_RECORDING_TOKEN` environment variable. Without it, lines are filtered and
 spooled but never sent (`supervisor.shipper_token_missing`) until a restart supplies the token.
 
-Dropped lines are counted by reason (`not_json`, `not_allowlisted`, `too_long`, `spool_failed`)
-and reported in `/status` `shipper.dropped_lines`, and as a `shipper.lines_dropped` log event every
-5 minutes when the counts changed (and once more at shutdown).
+Dropped lines are counted by reason (`not_json`, `not_allowlisted`, `too_long`, `spool_failed`,
+`postgres_disabled`) and reported in `/status` `shipper.dropped_lines`, and as a
+`shipper.lines_dropped` log event every 5 minutes when the counts changed (and once more at
+shutdown). Lines shipped unchanged rather than dropped are counted separately: `enrich_failed`,
+`shim_failed` and `unspliced`.
 
 ## The filter
 
-The filter ([`shipper/filter.py`](../src/gwops/shipper/filter.py)) is an allowlist. A line is kept
-only if it is a JSON object of one of three shapes:
+The filter ([`shipper/filter.py`](../src/gwops/shipper/filter.py)) is an allowlist. It recognises
+both line shapes. A line is kept only if it is a JSON object matching one of these rules.
+
+Logger-keyed (the line has a `logger` key):
 
 | Shape | Rule |
 | --- | --- |
@@ -101,21 +125,64 @@ only if it is a JSON object of one of three shapes:
 | HTTP audit | `logger` is `audit`, there is no `asciicast` key, and `message` is `API request completed` or `API request failed` |
 | Connection start | `logger` is `system` and `message` is `Authenticated connection` |
 
+Category-keyed (the line has no `logger` key):
+
+| Shape | Rule |
+| --- | --- |
+| Recording | `category` is `session_recording` and `asciicast` is a string (`asciicast_final` is not consulted) |
+| HTTP audit | `category` is `audit`, there is no `asciicast` key, and `event` is `API request completed` or `API request failed` |
+| PostgreSQL audit | `category` is `audit` and `event` is one of the ten `pg.*` events. Kept only with PostgreSQL shipping on; otherwise dropped and counted as `postgres_disabled`. |
+
+A line with both `logger` and `category` follows the logger-keyed rules only. A `category` or
+`event` that is not a string counts as absent. The filter does not check `version`.
+
+PostgreSQL shipping is on only when `recording.wire_format` is `gateway` and
+`recording.ship_postgres` is `true`.
+
 Everything else is dropped and counted as `not_allowlisted`, including:
 
-- the SSH audit events (`SSH connection established`, `SSH connection closed`);
+- the SSH audit events (`SSH connection established`, `SSH connection closed`), in either shape;
 - every other `system` line: startup, certificate reloads, `Failed to authenticate connection`,
   reverse-proxy errors such as upstream TLS verification failures;
+- a category-keyed recording line without a string `asciicast`, an unlisted `pg.*` event, and any
+  line with an unknown category;
 - any line from a logger name the filter does not know.
 
 A line that does not start with `{` or does not parse as a JSON object is `not_json`.
 
-Kept lines are shipped byte for byte as the gateway wrote them; the only modification is the
-enrichment below.
+Kept lines are shipped as the gateway wrote them; the only modifications are the legacy splice and
+the enrichment below.
 
 > **Note:** The filter keys on the gateway's logger names (`system`, `audit`,
-> `session_recording`). A gateway release that renamed them would make the filter drop
+> `session_recording`) for logger-keyed lines, and on its `category` values and `event` names for
+> category-keyed lines. A gateway release that renamed them would make the filter drop
 > everything; this is checked whenever the gateway pin moves.
+
+## Legacy splice
+
+A receiver written to the logger-keyed contract keys on `logger`, so a category-keyed line would
+reach it as noise it cannot classify. In `legacy` mode (the default) gwops adds `logger` and
+`message` to kept category-keyed recording and HTTP audit lines
+([`shipper/wireformat.py`](../src/gwops/shipper/wireformat.py)).
+
+The members are inserted as text immediately before the line's closing `}`, so every gateway byte
+is kept and no key is removed. The inserted values come from a fixed table, never from the line:
+
+| Line | `logger` | `message` |
+| --- | --- | --- |
+| HTTP audit | `audit` | The `event` (`API request completed` or `API request failed`) |
+| Recording, `asciicast_final` is `true` | `session_recording` | `session finished` |
+| Recording, otherwise | `session_recording` | `session recording` |
+
+The splice applies only to a line that has neither `logger` nor `message` and whose `version` is
+`"1"`. Any other `version` ships the line unspliced, logs `shipper.wire_version_unknown` (once
+per distinct category and version, at most eight tracked) and counts it in `unspliced`. If the
+splice raises, the line ships unchanged, `shim_failed` counts it and `shipper.shim_failed` is
+logged with the error type and source location only. A line is never lost to the splice.
+
+In `gateway` mode there is no splice: lines ship exactly as emitted. `logger`-keyed lines are
+byte-identical in both modes. The mode is read once at startup; lines already spooled keep the
+form they were spooled in.
 
 ## Enrichment
 
@@ -188,12 +255,19 @@ committed cursor and posts batches:
   and the cursor commit re-sends the batch, so the receiver must deduplicate.
 - **Idle**: with nothing to send, the shipper waits for the next append.
 - **Transport**: an `http://` URL logs `shipper.insecure_transport` at startup, because the token
-  and the recordings then cross the network in cleartext.
+  and the recordings then cross the network in cleartext. With `ship_postgres: true`, an `http://`
+  URL is refused at startup.
+- **Withholding**: when PostgreSQL shipping is off, the shipper does not POST a spooled `pg.*`
+  line. Spool segments outlive the process, so a `pg.*` line spooled while PostgreSQL shipping was
+  on can be read after a restart that turned it off. The cursor advances over such lines, they are
+  counted as `postgres_disabled`, and `shipper.postgres_withheld` logs the count (never content).
+  A batch made only of withheld lines is committed without a POST. This applies only when a
+  shipper exists, that is, when `GWOPS_RECORDING_TOKEN` is set; without a token nothing ships.
 
 The exact request, response and deduplication contract is in
 [`reference/recording-wire-format.md`](../reference/recording-wire-format.md). `/status` `shipper`
 reports `shipping`, `pending_lines`, `pending_bytes`, `last_success_at`, `dropped_lines`,
-`enrich_failed` and the enrichment index state.
+`wire_format`, `enrich_failed`, `shim_failed`, `unspliced` and the enrichment index state.
 
 ## Recording sizes
 
@@ -213,10 +287,15 @@ What the shipped lines can contain, exactly as the gateway wrote them:
 
 - terminal input and output of SSH and `kubectl exec` sessions, including anything typed or
   printed, such as passwords entered at a prompt;
-- HTTP request and response headers with their values, such as `Authorization`, `Cookie`,
-  `X-Api-Key` and `Set-Cookie`;
+- HTTP request and response headers with their values, such as `X-Api-Key`; a gateway release
+  that writes category-keyed lines redacts the values of `Authorization`, `Proxy-Authorization`,
+  `Cookie` and `Set-Cookie` itself (gwops redacts nothing);
 - full request URLs, query strings included;
-- user ids, usernames and group names.
+- user ids, usernames and group names;
+- with PostgreSQL shipping on, the SQL text, bind parameters and function arguments of every
+  `pg.*` line, unredacted and including role passwords. In `legacy` mode these lines are never
+  shipped. Spooled lines that the receiver has not acknowledged persist on disk, up to
+  `recording.spool_max_bytes`, while the receiver is down.
 
 Use `https://` for `recording.receiver_url` outside a trusted network, restrict who can read the
 `/data` volume, and apply the same retention and access rules to the receiver as to any credential
@@ -230,6 +309,7 @@ store.
 | `kubectl exec` and `attach` with a TTY | Recording lines and the connection line; the API requests themselves appear as HTTP audit lines |
 | Other Kubernetes API calls (`get`, `logs`, `apply`, ...) | HTTP audit lines only; the gateway records no session for them |
 | Web apps | HTTP audit lines (method, URL, headers, status, user) and the enriched connection line; web-app traffic is never session-recorded |
+| PostgreSQL | `pg.*` audit lines only with `wire_format: gateway` and `ship_postgres: true`; otherwise nothing (counted as `postgres_disabled`) |
 | SSH audit events (connection established, closed) | Nothing; the filter drops them |
 | SSH port forwarding | Nothing; the gateway neither gates nor audits it |
 

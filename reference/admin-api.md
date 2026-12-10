@@ -46,8 +46,13 @@ export TOKEN=<admin-token>
 - In public mode (the seed has `public_tls`), a patch whose merged state would serve a name that
   is not a DNS name inside a `public_tls` zone, or that no single declared certificate covers, is
   `422` (the error names the entry and field). Declare the name in the seed's `public_tls` first.
-- `recording.receiver_url` is not allowed (`422`). `recording.enabled` and
-  `recording.spool_max_bytes` are; `spool_max_bytes` below 16777216 (16 MiB) is `422`.
+- `recording.receiver_url`, `recording.wire_format` and `recording.ship_postgres` are seed-only
+  and not allowed (`422`). The error names the key and says why: `receiver_url` is "the recording
+  destination is seed-only (it carries the `GWOPS_RECORDING_TOKEN` on egress)"; `wire_format`
+  and `ship_postgres` are "seed-only: it widens what leaves the container (line shapes /
+  PostgreSQL audit with SQL and passwords), so the admin token must not change it".
+  `recording.enabled` and `recording.spool_max_bytes` are allowed; `spool_max_bytes` below
+  16777216 (16 MiB) is `422`.
 - `ssh_upstreams`, `k8s_clusters` and `web_apps` merge by `name`: a patch entry updates the entry
   with the same name (only the fields given) or adds a new one.
 - `{"name": "web-2", "_delete": true}` removes the entry.
@@ -342,8 +347,11 @@ process start and never include line content. Never affects `/healthz` or a reco
 | `shipping` | boolean | `false` when `GWOPS_RECORDING_TOKEN` is not set: lines spool locally until a restart supplies it. |
 | `pending_lines` | integer | Lines spooled and not yet acknowledged by the recording receiver. |
 | `pending_bytes` | integer | Bytes on disk beyond the committed cursor. |
-| `dropped_lines` | object | Lines not shipped, by reason: `not_json` (not a JSON object; includes Go standard-library lines and lines that are not valid UTF-8), `not_allowlisted` (JSON, but not a recording, HTTP audit or `Authenticated connection` line), `too_long` (over 16 MiB; dropped whole, never in part) and `spool_failed` (a kept line lost to a failed spool write or flush). All four keys are always present. |
+| `dropped_lines` | object | Lines not shipped, by reason: `not_json` (not a JSON object; includes Go standard-library lines and lines that are not valid UTF-8), `not_allowlisted` (JSON, but not a recording, HTTP audit or `Authenticated connection` line, in either the logger-keyed or the category-keyed shape), `too_long` (over 16 MiB; dropped whole, never in part), `spool_failed` (a kept line lost to a failed spool write or flush) and `postgres_disabled` (a PostgreSQL audit `pg.*` line withheld because PostgreSQL shipping is off: dropped before the spool, or, for a `pg.*` line already spooled, withheld at ship time). All five keys are always present. |
+| `wire_format` | string | `legacy` or `gateway`: the `recording.wire_format` read at startup. See [recording wire format](recording-wire-format.md#wire-format-modes). |
 | `enrich_failed` | integer | Kept web-app `Authenticated connection` lines shipped without the `gwops` object because adding it raised. |
+| `shim_failed` | integer | Category-keyed lines shipped without the `legacy` `logger` and `message` members because adding them raised. Shipped, not dropped. Always `0` in `gateway` mode. |
+| `unspliced` | integer | Category-keyed lines shipped without the `legacy` members because their `version` is not `"1"`. Shipped, not dropped. Always `0` in `gateway` mode. |
 | `enrichment` | object | State of the web-app index that feeds the `gwops` object: `active` (boolean, `true` once a tenant listing has been applied; before that the lines get `"match": "none"`), `last_update_at` (string \| null, when the index was last rebuilt from a listing) and `apps` (integer, web apps bound to this gateway that the index holds). A pass that does not list the tenant keeps the previous index, so `last_update_at` stops advancing. |
 | `last_success_at` | string \| null | Time of the last acknowledged POST; `null` when none yet or when `shipping` is `false`. |
 
@@ -353,15 +361,18 @@ process start and never include line content. Never affects `/healthz` or a reco
   "shipping": true,
   "pending_lines": 0,
   "pending_bytes": 0,
-  "dropped_lines": {"not_json": 7, "not_allowlisted": 212, "too_long": 0, "spool_failed": 0},
+  "dropped_lines": {"not_json": 7, "not_allowlisted": 212, "too_long": 0, "spool_failed": 0, "postgres_disabled": 0},
+  "wire_format": "legacy",
   "enrich_failed": 0,
+  "shim_failed": 0,
+  "unspliced": 0,
   "enrichment": {"active": true, "last_update_at": "2026-10-08T18:56:40+00:00", "apps": 2},
   "last_success_at": "2026-10-08T18:56:49+00:00"
 }
 ```
 
-Every 300 s, if a count changed, gwops also logs `shipper.lines_dropped` with the counts and
-`enrich_failed`, and logs it once more at shutdown.
+Every 300 s, if a count changed, gwops also logs `shipper.lines_dropped` with the counts,
+`enrich_failed`, `shim_failed` and `unspliced`, and logs it once more at shutdown.
 
 #### `certs.public[].acme`
 

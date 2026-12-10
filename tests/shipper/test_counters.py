@@ -5,7 +5,13 @@ import structlog.testing
 from gwops.shipper.counters import DropCounters, FailureLog
 from gwops.shipper.filter import DropReason
 
-_ZERO = {"not_json": 0, "not_allowlisted": 0, "too_long": 0, "spool_failed": 0}
+_ZERO = {
+    "not_json": 0,
+    "not_allowlisted": 0,
+    "too_long": 0,
+    "spool_failed": 0,
+    "postgres_disabled": 0,
+}
 
 
 def test_every_reason_starts_at_zero() -> None:
@@ -29,10 +35,23 @@ def test_take_changed_returns_the_counts_once_per_change() -> None:
     counters = DropCounters()
     assert counters.take_changed() is None
     counters.count(DropReason.TOO_LONG)
-    assert counters.take_changed() == {**_ZERO, "too_long": 1, "enrich_failed": 0}
+    assert counters.take_changed() == {
+        **_ZERO,
+        "too_long": 1,
+        "enrich_failed": 0,
+        "shim_failed": 0,
+        "unspliced": 0,
+    }
     assert counters.take_changed() is None
     counters.count(DropReason.NOT_JSON)
-    assert counters.take_changed() == {**_ZERO, "not_json": 1, "too_long": 1, "enrich_failed": 0}
+    assert counters.take_changed() == {
+        **_ZERO,
+        "not_json": 1,
+        "too_long": 1,
+        "enrich_failed": 0,
+        "shim_failed": 0,
+        "unspliced": 0,
+    }
 
 
 def test_take_changed_does_not_reset_the_snapshot() -> None:
@@ -53,7 +72,80 @@ def test_enrich_failures_are_counted_apart_from_the_drop_reasons() -> None:
 def test_an_enrich_failure_alone_triggers_the_periodic_log() -> None:
     counters = DropCounters()
     counters.count_enrich_failed()
-    assert counters.take_changed() == {**_ZERO, "enrich_failed": 1}
+    assert counters.take_changed() == {
+        **_ZERO,
+        "enrich_failed": 1,
+        "shim_failed": 0,
+        "unspliced": 0,
+    }
+    assert counters.take_changed() is None
+
+
+def test_postgres_disabled_is_a_reason() -> None:
+    counters = DropCounters()
+    counters.count(DropReason.POSTGRES_DISABLED, 3)
+    assert counters.snapshot() == {**_ZERO, "postgres_disabled": 3}
+
+
+def test_shim_failures_are_counted_apart_from_the_drop_reasons() -> None:
+    counters = DropCounters()
+    counters.count_shim_failed()
+    counters.count_shim_failed()
+    assert counters.shim_failed == 2
+    assert counters.enrich_failed == 0
+    assert counters.snapshot() == _ZERO
+
+
+def test_a_shim_failure_alone_triggers_the_periodic_log() -> None:
+    counters = DropCounters()
+    counters.count_shim_failed()
+    assert counters.take_changed() == {
+        **_ZERO,
+        "enrich_failed": 0,
+        "shim_failed": 1,
+        "unspliced": 0,
+    }
+    assert counters.take_changed() is None
+
+
+def test_take_changed_reports_enrich_and_shim_failures_together() -> None:
+    counters = DropCounters()
+    counters.count_enrich_failed()
+    counters.count_shim_failed()
+    counters.count_shim_failed()
+    assert counters.take_changed() == {
+        **_ZERO,
+        "enrich_failed": 1,
+        "shim_failed": 2,
+        "unspliced": 0,
+    }
+
+
+def test_unspliced_lines_are_counted_apart_from_the_drop_reasons() -> None:
+    counters = DropCounters()
+    counters.count_unspliced()
+    counters.count_unspliced()
+    assert counters.unspliced == 2
+    assert counters.enrich_failed == 0
+    assert counters.shim_failed == 0
+
+
+def test_unspliced_stays_out_of_the_snapshot() -> None:
+    counters = DropCounters()
+    counters.count_unspliced()
+    assert counters.snapshot() == _ZERO
+    assert "unspliced" not in counters.snapshot()
+
+
+def test_an_unspliced_count_alone_triggers_the_periodic_log() -> None:
+    counters = DropCounters()
+    counters.count_unspliced()
+    assert counters.take_changed() == {
+        **_ZERO,
+        "enrich_failed": 0,
+        "shim_failed": 0,
+        "unspliced": 1,
+    }
     assert counters.take_changed() is None
 
 

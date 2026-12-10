@@ -25,6 +25,7 @@ import re
 import secrets
 from collections.abc import Awaitable, Callable
 from dataclasses import dataclass, field
+from typing import Literal
 
 import structlog
 from fastapi import FastAPI, Request, Response
@@ -68,9 +69,11 @@ class GwopsDeps:
     (None when not wired); ``probe`` is the opt-in upstream TLS probe runner (None when not
     wired). ``drops`` counts the gateway lines the recording filter did not ship;
     ``webapp_index`` is the web-app enrichment index (None when not wired); `/status`
-    reports both. ``shutting_down`` is set when teardown begins, so a route that would
-    restart the gateway skips it. ``acme`` is the ACME runner (None in private mode or when
-    it could not be built); ``POST /certs/public/{name}/issue`` and `/status` read it.
+    reports both. ``wire_format`` is the recording wire-format mode read at startup, reported by
+    `/status`. ``shutting_down`` is set when teardown
+    begins, so a route that would restart the gateway skips it. ``acme`` is the ACME runner
+    (None in private mode or when it could not be built); ``POST /certs/public/{name}/issue``
+    and `/status` read it.
     ``acme_unavailable`` is why the runner could not be built (None when it was, or in private
     mode); `/status` reports it for ``source: acme`` certificates.
     """
@@ -89,6 +92,7 @@ class GwopsDeps:
     jwks: JwksMonitor | None = None
     probe: ProbeRunner | None = None
     drops: DropCounters = field(default_factory=DropCounters)
+    wire_format: Literal["legacy", "gateway"] = "legacy"
     webapp_index: WebAppIndex | None = None
     acme: AcmeRunner | None = None
     acme_unavailable: str | None = None

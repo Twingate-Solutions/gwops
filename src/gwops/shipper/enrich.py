@@ -1,7 +1,6 @@
 """Adds the ``gwops`` web-app TLS object to the gateway's ``Authenticated connection`` lines."""
 
 import json
-import os
 from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass
 from datetime import UTC, datetime
@@ -10,7 +9,7 @@ from typing import TYPE_CHECKING, Any
 import structlog
 
 from gwops.kinds import WEBAPP
-from gwops.shipper.counters import FailureLog
+from gwops.shipper.counters import FailureLog, location
 
 if TYPE_CHECKING:
     from gwops.reconciler.core import RemoteWebApp
@@ -131,7 +130,7 @@ class WebAppIndex:
             if self._on_enrich_failed is not None:
                 self._on_enrich_failed()
             error_type = type(exc).__name__
-            self._failures.emit(error_type, error_type=error_type, location=_location(exc))
+            self._failures.emit(error_type, error_type=error_type, location=location(exc))
             return line
 
     def _splice(self, line: bytes, obj: Mapping[str, Any]) -> bytes:
@@ -167,16 +166,6 @@ class WebAppIndex:
             "upstream_tls": app.upstream_tls,
             "upstream_port": app.upstream_port,
         }
-
-
-def _location(exc: BaseException) -> str | None:
-    """``file:line`` of the innermost traceback frame, without any line content."""
-    tb = exc.__traceback__
-    while tb is not None and tb.tb_next is not None:
-        tb = tb.tb_next
-    if tb is None:
-        return None
-    return f"{os.path.basename(tb.tb_frame.f_code.co_filename)}:{tb.tb_lineno}"
 
 
 def _declared_names(managed_ids: Mapping[str, str]) -> dict[str, str]:

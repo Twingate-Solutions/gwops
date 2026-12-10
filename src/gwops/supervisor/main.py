@@ -24,11 +24,12 @@ Startup behaviour:
 seed's ``admin_api`` bind (default 127.0.0.1:8081).
 
 When the seed enables recording, each gateway stderr line is classified; the audit and
-session lines it keeps are appended (web-app lines enriched) to a bounded :class:`Spool`
-under ``<data_dir>/spool``, and the rest are counted and dropped. A :class:`Shipper` task
-(run by ``main``) delivers batches to the configured recording sink when
-``GWOPS_RECORDING_TOKEN`` is set; without it, lines spool locally (with a warning) until a restart
-supplies the token. Recording settings are read once at startup.
+session lines it keeps are appended (category-keyed lines spliced in ``legacy`` wire-format
+mode, web-app lines enriched) to a bounded :class:`Spool` under ``<data_dir>/spool``, and the
+rest are counted and dropped. A :class:`Shipper` task (run by ``main``) delivers batches to the
+configured recording sink when ``GWOPS_RECORDING_TOKEN`` is set; without it, lines spool
+locally (with a warning) until a restart supplies the token. Recording settings are read once
+at startup.
 
 Independently of recording, every stderr line whose gateway logger is ``system`` is relayed to
 gwops' stdout log as a ``gateway.system`` event (:func:`relay_system_line`); no other stderr
@@ -85,6 +86,7 @@ from gwops.shipper.enrich import WebAppIndex
 from gwops.shipper.filter import DropReason, classify, system_fields
 from gwops.shipper.ship import Shipper
 from gwops.shipper.spool import Spool
+from gwops.shipper.wireformat import LegacySplice
 from gwops.supervisor.process import GatewayProcess, ProcState
 from gwops.tgapi.client import TGClient
 from gwops.webapp_probe import ProbeRunner
@@ -380,8 +382,18 @@ async def bootstrap(
         key_path=_opt_path(state.ca.ssh.key_path),
     )
 
-    # Recording path: stderr -> filter -> [enrich] -> spool -> shipper.
+    # Recording path: stderr -> filter -> [legacy splice] -> [enrich] -> spool -> shipper.
+    # Wire format and PostgreSQL shipping are read once here and fixed for the process.
+    wire_format = state.recording.wire_format
+    postgres = wire_format == "gateway" and state.recording.ship_postgres
     drops = DropCounters()
+    splice = (
+        LegacySplice(
+            on_shim_failed=drops.count_shim_failed, on_unspliced=drops.count_unspliced
+        )
+        if wire_format == "legacy"
+        else None
+    )
     webapp_index = WebAppIndex(on_enrich_failed=drops.count_enrich_failed)
     spool_failures = FailureLog("shipper.spool_append_failed")
     spool: Spool | None = None
@@ -392,7 +404,13 @@ async def bootstrap(
         receiver_url = state.recording.receiver_url
         assert receiver_url is not None  # schema: enabled=true requires the URL
         if settings.recording_token is not None:
-            shipper = Shipper(spool, receiver_url, settings.recording_token.get_secret_value())
+            shipper = Shipper(
+                spool,
+                receiver_url,
+                settings.recording_token.get_secret_value(),
+                withhold=None if postgres else _postgres_withheld,
+                on_withheld=_make_on_withheld(drops),
+            )
         else:
             logger.warning(
                 "supervisor.shipper_token_missing",
@@ -407,13 +425,15 @@ async def bootstrap(
     enrich_active = spool is not None and bool(state.recording.receiver_url)
 
     def record(target: Spool, raw: bytes) -> None:
-        """Spool a kept line (enriched when active); count a dropped one, never spool it."""
-        verdict = classify(raw)
+        """Spool a kept line (spliced, enriched when active); count a dropped one."""
+        verdict = classify(raw, postgres=postgres)
         if not verdict.keep:
             assert verdict.reason is not None  # Verdict refuses a drop without a reason
             drops.count(verdict.reason)
             return
-        line = webapp_index.enrich(raw, verdict.obj) if enrich_active and verdict.obj else raw
+        line = splice.apply(raw, verdict.obj) if splice is not None and verdict.obj else raw
+        if enrich_active and verdict.obj:
+            line = webapp_index.enrich(line, verdict.obj)
         try:
             target.append(line)
         except (OSError, ValueError) as exc:
@@ -563,6 +583,7 @@ async def bootstrap(
         jwks=jwks,
         probe=probe,
         drops=drops,
+        wire_format=wire_format,
         webapp_index=webapp_index,
         acme=acme,
         acme_unavailable=acme_unavailable,
@@ -691,6 +712,29 @@ async def run_jwks_checks(
         except Exception as exc:
             logger.error("jwks.check_failed", error_type=type(exc).__name__)
         await asyncio.sleep(interval_seconds)
+
+
+def _postgres_withheld(line: str) -> bool:
+    """True for a spooled PostgreSQL audit line, which must not ship with PostgreSQL off.
+
+    Spool segments outlive the process, so a line spooled while PostgreSQL shipping was on can
+    be read after a restart that turned it off. Only lines containing ``"pg.`` are classified.
+    Never raises: `errors="replace"` cannot fail and `classify` does not raise.
+    """
+    if '"pg.' not in line:
+        return False
+    verdict = classify(line.encode("utf-8", errors="replace"), postgres=False)
+    return verdict.reason is DropReason.POSTGRES_DISABLED
+
+
+def _make_on_withheld(drops: DropCounters) -> Callable[[int], None]:
+    """Count withheld PostgreSQL lines as drops and log the batch count (never content)."""
+
+    def on_withheld(count: int) -> None:
+        drops.count(DropReason.POSTGRES_DISABLED, count)
+        logger.warning("shipper.postgres_withheld", count=count)
+
+    return on_withheld
 
 
 def _log_drops(drops: DropCounters) -> None:

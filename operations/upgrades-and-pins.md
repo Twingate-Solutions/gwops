@@ -130,12 +130,18 @@ Do this only for a newer 2.x release, or for a preview only when it carries a fi
    `supervisor.running` and no `gateway.crashed` or `gateway.early_exit_rollback` loop.
    `GET /status` `capabilities.gateway_version` reports the new tag.
 
-6. **Re-check the gateway's logger names.** The recording filter keeps lines only from the
-   loggers `system`, `audit` and `session_recording`, and matches the messages
-   `API request completed`, `API request failed` and `Authenticated connection`. With recording
-   on, open an SSH session through the test deployment and confirm its lines reach the
-   receiver and `shipper.dropped_lines.not_allowlisted` does not swallow them. A renamed logger
-   or message silently stops recordings from shipping.
+6. **Re-check the gateway's logger names, `category` values and `event` names.** The recording
+   filter keeps a logger-keyed line (one with a `logger` key) only from the loggers `system`,
+   `audit` and `session_recording`, and matches the messages `API request completed`,
+   `API request failed` and `Authenticated connection`. It keeps a category-keyed line (no
+   `logger` key) only for the `category` values `audit` and `session_recording`, matching the
+   `event` values `API request completed`, `API request failed` and the ten `pg.*` events. Also
+   check that the `version` of those lines is still `"1"`: in `legacy` wire-format mode a line
+   with another `version` ships without the added `logger` and `message` members. With recording
+   on and `recording.wire_format` set as the deployment's receiver needs, open an SSH session
+   through the test deployment and confirm its lines reach the receiver and
+   `shipper.dropped_lines.not_allowlisted` does not swallow them. A renamed logger, category or
+   event silently stops recordings from shipping.
 
 7. Publish the image (see [Build and publish](build-and-publish.md)) and upgrade as above.
 

@@ -61,6 +61,32 @@ recording:
 """
 
 
+_GATEWAY_RECORDING_SECTION = """\
+recording:
+  enabled: true
+  receiver_url: https://gatorcast.test:8000
+  wire_format: gateway
+  ship_postgres: true
+"""
+
+_CATEGORY_AUDIT = (
+    b'{"ts":"2026-12-09T10:00:12.000Z","category":"audit","event":"API request completed",'
+    b'"version":"1","conn_id":"c1","method":"GET"}'
+)
+_CATEGORY_FINAL_RECORDING = (
+    b'{"ts":"2026-12-09T10:00:05.000Z","category":"session_recording","version":"1",'
+    b'"conn_id":"c1","asciicast":"[1.4,\\"o\\",\\"x\\"]","asciicast_sequence_num":3,'
+    b'"asciicast_final":true}'
+)
+_CATEGORY_PG_QUERY = (
+    b'{"ts":"2026-12-09T10:00:15.000Z","category":"audit","event":"pg.query","version":"1",'
+    b'"conn_id":"c2","postgresql":{"user":"u","database":"d","process_id":1,"sql":"SELECT 1"}}'
+)
+_CATEGORY_SSH_AUDIT = (
+    b'{"ts":"2026-12-09T10:00:02.000Z","category":"audit","event":"SSH connection established",'
+    b'"version":"1","conn_id":"c1"}'
+)
+
 _SSH_RECORDING = (
     b'{"levelname":"info","logger":"session_recording","message":"session recording",'
     b'"conn_id":"c1",'
@@ -83,13 +109,17 @@ _WEB_APP_AUTH = (
 
 
 async def _recording_bootstrap(
-    fake_gateway: Callable[..., Path], tmp_path: Path, *, token: str | None = "tok"
+    fake_gateway: Callable[..., Path],
+    tmp_path: Path,
+    *,
+    token: str | None = "tok",
+    recording_section: str = _RECORDING_SECTION,
 ) -> tuple[BootstrapResult, Spool]:
     """Bootstrap with recording on and the gateway held down; stderr is fed by the tests."""
     settings = _settings(
         tmp_path,
         fake_gateway(stderr_ticks=False),
-        _EMPTY_SEED + _RECORDING_SECTION,
+        _EMPTY_SEED + recording_section,
         recording_token=token,
     )
     result = await bootstrap(settings)
@@ -445,6 +475,53 @@ class TestRecordingWiring:
         assert spool.pending_lines == 0
         assert result.drops.snapshot() == expected_drops(not_json=3, not_allowlisted=2, too_long=1)
 
+    async def test_legacy_mode_splices_category_keyed_lines_before_the_spool(
+        self, fake_gateway: Callable[..., Path], tmp_path: Path
+    ) -> None:
+        result, spool = await _recording_bootstrap(fake_gateway, tmp_path)
+        for line in (
+            _CATEGORY_AUDIT,
+            _CATEGORY_FINAL_RECORDING,
+            _CATEGORY_PG_QUERY,
+            _CATEGORY_SSH_AUDIT,
+            _SSH_RECORDING,
+        ):
+            result.process._on_stderr_line(line)
+        batch, _ = spool.read_batch()
+        # What is spooled is what ships: the splice has already run, original bytes kept.
+        assert [b.encode() for b in batch] == [
+            _CATEGORY_AUDIT[:-1] + b',"logger":"audit","message":"API request completed"}',
+            _CATEGORY_FINAL_RECORDING[:-1]
+            + b',"logger":"session_recording","message":"session finished"}',
+            _SSH_RECORDING,  # logger-keyed: untouched
+        ]
+        assert result.drops.snapshot() == expected_drops(postgres_disabled=1, not_allowlisted=1)
+        assert result.drops.shim_failed == 0
+
+    async def test_gateway_mode_spools_category_keyed_lines_as_emitted_with_postgres(
+        self, fake_gateway: Callable[..., Path], tmp_path: Path
+    ) -> None:
+        result, spool = await _recording_bootstrap(
+            fake_gateway, tmp_path, recording_section=_GATEWAY_RECORDING_SECTION
+        )
+        lines = [
+            _CATEGORY_AUDIT,
+            _CATEGORY_FINAL_RECORDING,
+            _CATEGORY_PG_QUERY,
+            _CATEGORY_SSH_AUDIT,
+            _SSH_RECORDING,
+        ]
+        for line in lines:
+            result.process._on_stderr_line(line)
+        batch, _ = spool.read_batch()
+        assert [b.encode() for b in batch] == [
+            _CATEGORY_AUDIT,
+            _CATEGORY_FINAL_RECORDING,
+            _CATEGORY_PG_QUERY,
+            _SSH_RECORDING,
+        ]
+        assert result.drops.snapshot() == expected_drops(not_allowlisted=1)
+
     async def test_web_app_lines_are_enriched_when_delivery_is_configured(
         self, fake_gateway: Callable[..., Path], tmp_path: Path
     ) -> None:
@@ -659,7 +736,10 @@ class TestDropLog:
                 "not_allowlisted": 0,
                 "too_long": 1,
                 "spool_failed": 0,
+                "postgres_disabled": 0,
                 "enrich_failed": 0,
+                "shim_failed": 0,
+                "unspliced": 0,
             }
         ]
 
@@ -684,6 +764,12 @@ class TestDropLog:
         drops.count_enrich_failed()
         [entry] = await self._run_for(drops, 0.15)
         assert entry["enrich_failed"] == 1
+
+    async def test_unspliced_lines_are_in_the_log(self) -> None:
+        drops = DropCounters()
+        drops.count_unspliced()
+        [entry] = await self._run_for(drops, 0.15)
+        assert entry["unspliced"] == 1
 
     async def test_a_failing_pass_is_logged_and_the_loop_keeps_going(
         self, monkeypatch: pytest.MonkeyPatch
@@ -1080,3 +1166,55 @@ class TestSystemLogRelay:
         result.process._on_stderr_line(_SYSTEM_AUTH_FULL)
         assert echoed == [_SYSTEM_AUTH_FULL.decode()]
         assert result.spool.pending_lines == 1
+
+
+class TestPostgresWithheld:
+    """`_postgres_withheld`: the ship-time predicate that keeps PostgreSQL lines off the wire."""
+
+    @staticmethod
+    def _line(obj: dict[str, Any]) -> str:
+        return json.dumps(obj, separators=(",", ":"))
+
+    @pytest.mark.parametrize("event", ["pg.connect", "pg.query", "pg.result", "pg.disconnect"])
+    def test_a_postgres_audit_line_is_withheld(self, event: str) -> None:
+        line = self._line({"category": "audit", "event": event, "version": "1"})
+        assert main_module._postgres_withheld(line) is True
+
+    def test_a_spliced_legacy_recording_line_is_not_withheld(self) -> None:
+        line = self._line(
+            {
+                "category": "session_recording",
+                "version": "1",
+                "asciicast": "[0.1,\"o\",\"x\"]",
+                "logger": "session_recording",
+                "message": "session recording",
+            }
+        )
+        assert main_module._postgres_withheld(line) is False
+
+    def test_a_recording_line_whose_content_mentions_a_pg_event_is_not_withheld(self) -> None:
+        line = self._line(
+            {"category": "session_recording", "version": "1", "asciicast": '"pg.query"'}
+        )
+        assert '"pg.' in line
+        assert main_module._postgres_withheld(line) is False
+
+    @pytest.mark.parametrize(
+        "obj",
+        [
+            {"logger": "audit", "message": "API request completed", "version": "1"},
+            {"logger": "system", "message": "Authenticated connection", "version": "1"},
+            {"category": "audit", "event": "API request completed", "version": "1"},
+        ],
+    )
+    def test_logger_keyed_and_other_audit_lines_are_not_withheld(self, obj: dict[str, Any]) -> None:
+        assert main_module._postgres_withheld(self._line(obj)) is False
+
+    def test_a_logger_keyed_line_that_mentions_pg_in_a_value_is_not_withheld(self) -> None:
+        line = self._line({"logger": "system", "message": "x", "note": "pg.query"})
+        assert main_module._postgres_withheld(line) is False
+
+    def test_a_line_that_is_not_utf8_clean_does_not_raise(self) -> None:
+        line = '{"category":"audit","event":"pg.query","x":"\udcff"}'
+        assert main_module._postgres_withheld(line) is True
+        assert main_module._postgres_withheld('\udcff "pg.') is False

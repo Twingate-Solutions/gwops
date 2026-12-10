@@ -44,8 +44,9 @@ POST <recording.receiver_url, trailing slashes removed>/ingest
 
 The body is a batch of one or more lines:
 
-- Each line is exactly one JSON object, as the gateway wrote it (plus the optional `gwops` member
-  described [below](#the-gwops-enrichment-object)).
+- Each line is exactly one JSON object, as the gateway wrote it, plus the optional `gwops` member
+  described [below](#the-gwops-enrichment-object) and, in `legacy` [wire-format
+  mode](#wire-format-modes), the `logger` and `message` members added to category-keyed lines.
 - Each line ends with `\n`, including the last one. gwops joins lines with `\n` only; it adds no
   `\r`, no array wrapper and no blank line.
 - Every line is valid UTF-8 and begins with `{`. Lines that are not a JSON object, or not valid
@@ -99,7 +100,8 @@ start later if the spool evicted the oldest lines while the receiver was down.
 - **Ordered.** Lines are sent in the order the gateway wrote them to stderr. Batches are sent one
   at a time, and a batch is never sent until the previous one was acknowledged.
 - **Byte-identical redelivery.** A resent line is byte-for-byte the line sent before, including
-  any `gwops` member, because gwops stores lines in the spool exactly as it will send them.
+  any `gwops` member and any spliced `logger` and `message`, because gwops stores lines in the
+  spool exactly as it will send them.
 
 ### Deduplication
 
@@ -111,19 +113,34 @@ Either approach works:
 
    | Line | Key |
    | --- | --- |
-   | Recording line (`logger: session_recording`) of an SSH session | `conn_id`, `ssh.channel.id`, `asciicast_sequence_num` |
+   | Recording line (`logger: session_recording` or `category: session_recording`) of an SSH session | `conn_id`, `ssh.channel.id`, `asciicast_sequence_num` |
    | Recording line of a Kubernetes `exec` or `attach` session | `conn_id`, `request_id`, `asciicast_sequence_num` |
-   | HTTP audit line (`logger: audit`) | `request_id` |
+   | HTTP audit line (`logger: audit` or `category: audit`) | `request_id` |
    | Connection start (`message: Authenticated connection`) | `conn_id` |
+   | PostgreSQL audit line (`event` starting `pg.`) | None established: hash the line bytes |
 
-   The field names are from gateway `2.0.0` output. Including the channel or request id in the
+   The field names are from gateway output. Including the channel or request id in the
    recording key is a safe choice for sessions with several channels or requests on one
    connection; this page does not establish whether `asciicast_sequence_num` restarts per channel.
+   A PostgreSQL audit line carries no identifier that is unique per line, so deduplicate those by
+   hashing the line bytes.
 
 ## Line types you will receive
 
-gwops forwards three kinds of gateway line and drops every other line before the spool. The
-filter keys on the gateway's `logger` and `message` fields:
+gwops forwards three kinds of gateway line, and PostgreSQL audit lines when enabled, and drops
+every other line before the spool. The gateway writes two line shapes, and the filter recognises
+both.
+
+- **Logger-keyed.** The line has a `logger` key (`system`, `audit` or `session_recording`) and a
+  `message`. This is what gateway `2.0.0` writes.
+- **Category-keyed.** The line has no `logger` key. Its `category` (`audit` or
+  `session_recording`) and `event` identify it, and it has no `message`, `levelname` or `caller`.
+  A gateway release that writes this shape also writes `Authenticated connection` as a
+  logger-keyed `system` line.
+
+A line with both `logger` and `category` is classified by its `logger` alone.
+
+Selectors, logger-keyed:
 
 | Kind | `logger` | Selector |
 | --- | --- | --- |
@@ -131,16 +148,32 @@ filter keys on the gateway's `logger` and `message` fields:
 | HTTP audit line | `audit` | `message` is `API request completed` or `API request failed`, and there is no `asciicast` field. |
 | Connection start | `system` | `message` is `Authenticated connection`. |
 
+Selectors, category-keyed (no `logger` key):
+
+| Kind | `category` | Selector |
+| --- | --- | --- |
+| Recording line | `session_recording` | Has a string `asciicast` field. `asciicast_final` is not consulted. |
+| HTTP audit line | `audit` | `event` is `API request completed` or `API request failed`, and there is no `asciicast` field. |
+| PostgreSQL audit line | `audit` | `event` is one of `pg.connect`, `pg.disconnect`, `pg.cancel`, `pg.query`, `pg.parse`, `pg.bind`, `pg.execute`, `pg.function_call`, `pg.result`, `pg.ready`. Received only with `wire_format: gateway` and `ship_postgres: true`. |
+
+The filter does not check `version`.
+
 Lines you will **not** receive include SSH audit events (`SSH connection established`,
-`SSH connection closed` and other `audit` messages), reverse-proxy errors, authentication failures
-and every other operational `system` line.
+`SSH connection closed` and other `audit` messages and events), reverse-proxy errors,
+authentication failures and every other operational `system` line.
 
-Every line carries the gateway's common fields: `levelname`, `ts` (RFC 3339 UTC with
-milliseconds), `logger`, `message` and `version` (the gateway version); most also carry `caller`.
-Treat any field not listed here as optional and expect new fields over time.
+`version` means different things in the two shapes. On a logger-keyed line it is the gateway
+version. On a category-keyed line it is the schema version of the audit or recording line,
+currently `"1"`.
 
-The examples below are from gateway `2.0.0`, pretty-printed and with long values trimmed. On the
-wire each is one line.
+Every logger-keyed line carries the gateway's common fields: `levelname`, `ts` (RFC 3339 UTC with
+milliseconds), `logger`, `message` and `version`; most also carry `caller`. A category-keyed line
+carries `ts`, `category`, `event` and `version`, and a top-level `conn_id`. Treat any field not
+listed here as optional and expect new fields over time.
+
+The logger-keyed examples below are from gateway `2.0.0`, pretty-printed and with long values
+trimmed. On the wire each is one line. Category-keyed samples follow them under [Category-keyed
+lines](#category-keyed-lines).
 
 ### Connection start
 
@@ -251,6 +284,143 @@ lists of strings.
 `API request failed` lines come from the same logger. No sample of their full field set is
 reproduced here; parse them defensively.
 
+## Category-keyed lines
+
+The samples below are synthetic: they show the field layout of the category-keyed shape with
+placeholder values, not captured gateway output. Each is one line on the wire. Parse defensively
+and treat unlisted fields as optional.
+
+Common to every category-keyed line: `ts`, `category`, `event` (audit lines only), `version` (the
+schema version, `"1"`) and `conn_id`. Audit and recording lines also carry `user`, `device` and
+`resource` (`id`, `type`, `address`). There is no `logger`, `message`, `levelname` or `caller`.
+
+### Recording line, category-keyed
+
+Every recording line carries `asciicast_final`, a boolean that is `true` on the last segment of a
+recording. There is no message key.
+
+```json
+{
+  "ts": "2026-12-09T10:00:06.000Z",
+  "category": "session_recording",
+  "version": "1",
+  "conn_id": "5d7c1f0e-8a3b-4c2d-9e41-000000000001",
+  "user": {"id": "VXNlcjpwbGFjZWhvbGRlci11c2VyLWlk", "username": "placeholder-user", "groups": ["example-client-group"]},
+  "device": {"id": "placeholder-device-id", "os": "Linux"},
+  "resource": {"id": "UmVzb3VyY2U6cGxhY2Vob2xkZXItcmVzb3VyY2UtaWQ=", "type": "SSH", "address": "ssh-target.example.test:22"},
+  "ssh": {"channel": {"id": "a1b2c3d4"}},
+  "asciicast": "[1.4,\"o\",\"exit\\r\\n\"]",
+  "asciicast_sequence_num": 3,
+  "asciicast_final": true
+}
+```
+
+### HTTP audit line, category-keyed
+
+`event` is `API request completed` or `API request failed`. The values of the `Authorization`,
+`Proxy-Authorization`, `Cookie` and `Set-Cookie` headers are written by the gateway as
+`REDACTED`; other header values are not redacted.
+
+```json
+{
+  "ts": "2026-12-09T10:00:12.000Z",
+  "category": "audit",
+  "event": "API request completed",
+  "version": "1",
+  "conn_id": "5d7c1f0e-8a3b-4c2d-9e41-000000000003",
+  "user": {"id": "VXNlcjpwbGFjZWhvbGRlci11c2VyLWlk", "username": "placeholder-user", "groups": ["example-client-group"]},
+  "device": {"id": "placeholder-device-id", "os": "Linux"},
+  "resource": {"id": "UmVzb3VyY2U6cGxhY2Vob2xkZXItcmVzb3VyY2UtaWQ=", "type": "WEB_APP", "address": "app.example.test"},
+  "request_id": "req-0001",
+  "requested_at": "2026-12-09T10:00:11.900Z",
+  "method": "GET",
+  "url": "https://app.example.test/api/items",
+  "request": {"headers": {"Authorization": ["REDACTED"], "Accept": ["application/json"]}},
+  "response": {"status": 200}
+}
+```
+
+### PostgreSQL audit line
+
+Received only with `wire_format: gateway` and `ship_postgres: true`. Every `pg.*` line except a
+failed `pg.connect` carries a `postgresql` object with the session fields `user`, `database` and
+`process_id`, plus fields per event:
+
+| Event | Additional `postgresql` fields |
+| --- | --- |
+| `pg.query` | `sql` |
+| `pg.parse` | `statement_name`, `sql` |
+| `pg.bind` | `statement_name`, `portal_name`, `parameters` |
+| `pg.execute` | `portal_name`, `max_rows` |
+| `pg.function_call` | `function`, `arguments` |
+| `pg.result` | `command`, and `error_code` or `portal_suspended` |
+| `pg.connect`, `pg.disconnect`, `pg.cancel`, `pg.ready` | None |
+
+`truncated` (boolean) is present when the gateway cut a value (SQL text, a bind parameter or a
+function argument) at its 64 KiB limit. A failed `pg.connect`, a failed `pg.cancel` and a failed
+`pg.disconnect` carry a top-level `error` string (for example `startup_failed`,
+`credential_failed` or `relay_failed`); a failed `pg.connect` has no `postgresql` object. A
+successful `pg.cancel` carries only `postgresql.process_id`.
+
+```json
+{
+  "ts": "2026-12-09T10:00:17.000Z",
+  "category": "audit",
+  "event": "pg.bind",
+  "version": "1",
+  "conn_id": "5d7c1f0e-8a3b-4c2d-9e41-000000000004",
+  "user": {"id": "VXNlcjpwbGFjZWhvbGRlci11c2VyLWlk", "username": "placeholder-user", "groups": ["example-client-group"]},
+  "device": {"id": "placeholder-device-id", "os": "Linux"},
+  "resource": {"id": "UmVzb3VyY2U6cGxhY2Vob2xkZXItcmVzb3VyY2UtaWQ=", "type": "POSTGRES", "address": "db.example.test:5432"},
+  "postgresql": {"user": "placeholder-role", "database": "placeholder_db", "process_id": 4242, "statement_name": "stmt-1", "portal_name": "portal-1", "parameters": ["placeholder-value"]}
+}
+```
+
+## Wire-format modes
+
+The seed key `recording.wire_format` chooses what the receiver gets. It is read once at startup
+and is seed-only: the admin API cannot change it. Lines already in the spool keep the form they
+were spooled in, so a change applies to new lines only.
+
+| Mode | What is sent |
+| --- | --- |
+| `legacy` (default) | Logger-keyed lines exactly as the gateway wrote them. Category-keyed recording and HTTP audit lines gain the constant members `logger` and `message` (below), so a receiver that keys on `logger` reads them. PostgreSQL audit lines are never sent. |
+| `gateway` | Every kept line exactly as the gateway wrote it. Category-keyed lines have no `logger` or `message`. PostgreSQL audit lines are sent when `recording.ship_postgres` is `true`. |
+
+In `legacy` mode gwops adds `,"logger":"<L>","message":"<M>"` immediately before the closing `}`
+of a category-keyed recording or HTTP audit line. Every other byte of the line is unchanged and
+no key is removed. The values are constants, never copied from the line:
+
+| Line | `logger` | `message` |
+| --- | --- | --- |
+| HTTP audit | `audit` | The line's `event` (`API request completed` or `API request failed`) |
+| Recording, `asciicast_final` is `true` | `session_recording` | `session finished` |
+| Recording, `asciicast_final` absent or not `true` | `session_recording` | `session recording` |
+
+A line receives the members only when it has neither a `logger` nor a `message` key and its
+`version` is `"1"`. A line whose `version` is anything else (or absent) is sent unspliced, as the
+gateway wrote it, so a receiver can tell a schema it has not been told about from one it has.
+gwops logs `shipper.wire_version_unknown` for it and counts it in `/status`
+`shipper.unspliced` (see [`shipper`](admin-api.md#shipper)). If the splice itself fails, the line
+is sent unchanged and counted in `shipper.shim_failed`. A line is never dropped by the splice.
+
+A spliced line carries both `logger` and `category`. A receiver that understands the
+category-keyed shape should take its logger-keyed path for such a line, or run in `gateway` mode.
+
+### PostgreSQL audit
+
+PostgreSQL audit lines are sent only when `wire_format` is `gateway` **and** `ship_postgres` is
+`true`. Both keys are seed-only. `ship_postgres: true` with `wire_format: legacy` is refused when
+the seed loads, as is `ship_postgres: true` with a `receiver_url` that is not `https://`.
+
+> **Security:** `pg.*` lines carry SQL text, bind parameters and function arguments unredacted,
+> each up to 64 KiB, and role passwords are included. Treat the receiver, its storage and the
+> spool as stores of database credentials.
+
+With PostgreSQL shipping off, `pg.*` lines are never spooled. A `pg.*` line that is already in the
+spool when gwops starts with PostgreSQL shipping off (for example after the setting was turned
+off) is withheld at ship time: it is not sent, and it is counted as `postgres_disabled`.
+
 ## The gwops enrichment object
 
 gwops adds one member, `gwops`, to connection-start lines whose `resource_type` is `WEB_APP`, so a
@@ -282,14 +452,19 @@ previous index. If adding the object fails, the line is sent without it and coun
 
 ## Content is not redacted
 
-gwops sends lines as the gateway wrote them. Treat the receiver, its storage and the spool at
+gwops redacts nothing: it sends lines as the gateway wrote them. Treat the receiver, its storage and the spool at
 `/data/spool` as stores of credentials and personal data. The lines can contain:
 
 - terminal output of SSH and Kubernetes sessions (`asciicast`), which can include anything shown
   on screen, such as secrets printed by a command;
-- request header values (`request.headers`): `Authorization`, `Cookie`, API keys and any other
-  header the client sent;
-- response header values (`response.headers`), including `Set-Cookie`;
+- request header values (`request.headers`): API keys and any other header the client sent.
+  A gateway release that writes category-keyed lines writes `REDACTED` for `Authorization`,
+  `Proxy-Authorization` and `Cookie` values; on logger-keyed lines, treat those values as
+  present;
+- response header values (`response.headers`); `Set-Cookie` is likewise redacted by the gateway
+  only on category-keyed lines;
+- on PostgreSQL audit lines, SQL text, bind parameters and function arguments, including role
+  passwords;
 - the full request `url`, including its query string (for example OAuth `code` parameters);
 - the user's Twingate id, username and group names (`user`), and the client address
   (`remote_addr`);
@@ -338,6 +513,8 @@ supplies the token, subject to the same bound. `/status` `shipper` reports `pend
 8. Deduplicate: by a hash of the line bytes, or by the keys in [Deduplication](#deduplication).
 9. Expect lines to arrive in gateway order, one batch at a time, with redelivery after any
    failure.
-10. Tolerate unknown fields, new line shapes from the three kinds above, and the optional `gwops`
-    member on web-app connection starts.
+10. Tolerate unknown fields, new line shapes from the kinds above (logger-keyed and
+    category-keyed), and the optional `gwops` member on web-app connection starts. In `legacy`
+    mode, expect category-keyed lines that also carry `logger` and `message`; in `gateway` mode,
+    expect category-keyed lines without them.
 11. Protect the stored data as credentials (see [Content is not redacted](#content-is-not-redacted)).

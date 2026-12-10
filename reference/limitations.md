@@ -37,16 +37,25 @@ Mechanism: [Recording pipeline](../architecture/recording-pipeline.md).
   (including user identity on `Authenticated connection` lines), never its HTTP or SSH audit lines
   or session recordings. Gateway audit and recording data leaves the container only through the
   recording pipeline.
-- **The recording pipeline forwards three kinds of line only**: recording lines, HTTP audit lines
-  (`API request completed`, `API request failed`) and `Authenticated connection` lines. SSH audit
-  events (`SSH connection established`, `SSH connection closed`) and all other operational lines
-  are dropped and counted.
-- **The filter keys on the gateway's logger names** (`system`, `audit`, `session_recording`). A
-  gateway release that renames a logger makes its lines drop as `not_allowlisted`, with no error
+- **The recording pipeline forwards three kinds of line only**, plus PostgreSQL audit when
+  enabled: recording lines, HTTP audit lines (`API request completed`, `API request failed`) and
+  `Authenticated connection` lines. SSH audit events (`SSH connection established`,
+  `SSH connection closed`) and all other operational lines are dropped and counted.
+- **The filter keys on the gateway's logger names** (`system`, `audit`, `session_recording`) for
+  logger-keyed lines, and on its `category` values and `event` names for category-keyed lines. A
+  gateway release that renames one makes its lines drop as `not_allowlisted`, with no error
   beyond the drop counters. Check the names on every gateway pin change.
+- **gwops cannot tell whether a receiver understood a line.** A `2xx` acknowledges the batch. A
+  receiver that does not understand category-keyed lines, fed in `recording.wire_format: gateway`
+  mode, can accept them and discard them with no signal at the gateway. `legacy` mode is the
+  default for that reason.
+- **PostgreSQL audit is not redacted.** With `recording.ship_postgres: true`, SQL text, bind
+  parameters and function arguments, including role passwords, are shipped and spooled as the
+  gateway wrote them.
 - **Shipped lines are not redacted.** They carry terminal output, request and response header
-  values (`Authorization`, `Cookie`, `Set-Cookie`), full URLs with query strings, and user ids,
-  usernames and groups. The spool and the receiver hold this data at rest. See
+  values (`Authorization`, `Cookie`, `Set-Cookie`, unless the gateway redacted them in a
+  category-keyed line), full URLs with query strings, and user ids, usernames and groups. The
+  spool and the receiver hold this data at rest. See
   [Recording wire format](recording-wire-format.md#content-is-not-redacted).
 - **SSH recording covers interactive shells only.** An SSH `exec` or `subsystem` request produces
   no recording, and a recording holds the target's output and window resizes, not what the user

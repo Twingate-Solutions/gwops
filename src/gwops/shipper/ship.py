@@ -6,7 +6,11 @@ The run loop reads a batch from the spool's committed cursor (at most 500 lines 
 connect error, timeout) backs off exponentially with jitter (1 s doubling to a 30 s cap)
 and retries the same batch, so uncommitted lines are never dropped. Redelivery relies on
 the sink deduplicating on ``conn_id`` + ``seq``. Lines are filtered before they reach the
-spool, so nothing is filtered here.
+spool; the one ship-time filter is the optional `withhold` predicate, which removes lines a
+restart has made undeliverable (spool segments outlive the process). Withheld lines are not
+POSTed, the cursor still advances over them, and `on_withheld` reports their count once per
+batch, after the commit that retires them, so a retried batch is never counted twice. A batch
+whose lines are all withheld is committed without a POST.
 
 An empty spool parks the loop on an ``asyncio.Event`` that the spool's ``append`` sets.
 ``lag`` exposes the pending line/byte counts and last-success timestamp for ``GET /status``.
@@ -56,11 +60,16 @@ class Shipper:
         backoff_cap: float = _DEFAULT_BACKOFF_CAP,
         request_timeout: float = _DEFAULT_REQUEST_TIMEOUT,
         on_backoff: Callable[[float], None] | None = None,
+        withhold: Callable[[str], bool] | None = None,
+        on_withheld: Callable[[int], None] | None = None,
     ) -> None:
         """Bind to `spool` and the sink's base `url` (``/ingest`` is appended here).
 
         `token` goes into the bearer header and must never be logged. `on_backoff`, if
-        given, is called with each computed backoff delay.
+        given, is called with each computed backoff delay. `withhold`, if given, is called
+        with each spooled line and must not raise; a line for which it returns True is not
+        delivered. `on_withheld` is called with the count of withheld lines in a batch,
+        once, after that batch is committed.
         """
         self._spool = spool
         self._ingest_url = url.rstrip("/") + "/ingest"
@@ -81,6 +90,8 @@ class Shipper:
         self._backoff_cap = backoff_cap
         self._request_timeout = request_timeout
         self._on_backoff = on_backoff
+        self._withhold = withhold
+        self._on_withheld = on_withheld
         self._last_success_at: datetime | None = None
         self._wake = asyncio.Event()
         spool.on_append = self._wake.set
@@ -111,8 +122,18 @@ class Shipper:
                 if not batch:
                     await self._wake.wait()
                     continue
+                withheld = 0
+                if self._withhold is not None:
+                    kept = [line for line in batch if not self._withhold(line)]
+                    withheld = len(batch) - len(kept)
+                    batch = kept
+                if not batch:
+                    self._spool.commit(cursor)
+                    self._report_withheld(withheld)
+                    continue
                 if await self._post(client, batch, headers):
                     self._spool.commit(cursor)
+                    self._report_withheld(withheld)
                     self._last_success_at = datetime.now(UTC)
                     backoff = self._backoff_start
                     continue
@@ -121,6 +142,13 @@ class Shipper:
                 if self._on_backoff is not None:
                     self._on_backoff(delay)
                 await asyncio.sleep(delay)
+
+    def _report_withheld(self, count: int) -> None:
+        """Report a committed batch's withheld count; the log carries the count only."""
+        if count <= 0:
+            return
+        if self._on_withheld is not None:
+            self._on_withheld(count)
 
     async def _post(
         self, client: httpx.AsyncClient, batch: list[str], headers: dict[str, str]

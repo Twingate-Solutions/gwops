@@ -7,8 +7,9 @@ acknowledges them.
 
 > **Security:** shipped lines are not redacted. They carry terminal output, full URLs with
 > query strings, request and response header values (`Authorization`, `Cookie`, `X-Api-Key`,
-> `Set-Cookie`), and user ids and groups. Treat the spool on `/data` and everything the receiver
-> stores as holding those credentials. Use `https://` for the receiver.
+> `Set-Cookie`), and user ids and groups. With PostgreSQL shipping on, they also carry SQL
+> text, bind parameters and role passwords. Treat the spool on `/data` and everything the
+> receiver stores as holding those credentials. Use `https://` for the receiver.
 
 ## When to use
 
@@ -18,26 +19,31 @@ SIEM, log platform or a recording browser.
 ### What ships and what does not
 
 The gateway binary writes three kinds of JSON lines, interleaved, to its stderr: operational
-(`system` logger), audit (`audit`) and recording (`session_recording`). With recording on, gwops
-keeps three shapes and drops everything else:
+(`system`), audit and recording. It writes them in one of two shapes. A logger-keyed line has a
+`logger` key (`system`, `audit` or `session_recording`) and a `message`. A category-keyed line
+has no `logger` key; its `category` (`audit` or `session_recording`) and `event` identify it.
+With recording on, gwops keeps these shapes and drops everything else:
 
-| Ships | Logger | How it is recognised |
+| Ships | Logger-keyed (`logger`, `message`) | Category-keyed (`category`, `event`) |
 | --- | --- | --- |
-| Session recordings | `session_recording` | An `asciicast` field holding a string |
-| HTTP audit lines (web apps and Kubernetes API calls) | `audit` | Message `API request completed` or `API request failed`, no `asciicast` |
-| Connection starts | `system` | Message `Authenticated connection` |
+| Session recordings | `session_recording`; an `asciicast` field holding a string | `session_recording`; an `asciicast` field holding a string |
+| HTTP audit lines (web apps and Kubernetes API calls) | `audit`; message `API request completed` or `API request failed`, no `asciicast` | `audit`; event `API request completed` or `API request failed`, no `asciicast` |
+| Connection starts | `system`; message `Authenticated connection` | Always logger-keyed |
+| PostgreSQL audit lines | Not emitted | `audit`; an event starting `pg.`; shipped only when [PostgreSQL shipping](#postgresql-audit) is on |
 
 Not shipped, and counted as `not_allowlisted` in `/status` `shipper.dropped_lines`:
 
 - SSH audit events such as `SSH connection established` and `SSH connection closed`.
 - Every other `system` line: the gateway's operational log, including reverse-proxy errors.
 
-Lines that are not JSON objects are dropped as `not_json`; lines over 16 MiB are dropped whole
-as `too_long`.
+PostgreSQL audit lines that are withheld because PostgreSQL shipping is off are counted as
+`postgres_disabled`. Lines that are not JSON objects are dropped as `not_json`; lines over
+16 MiB are dropped whole as `too_long`.
 
-Kept lines ship byte for byte as the gateway wrote them. The one addition: a web app's
+Kept lines ship as the gateway wrote them, with two possible additions. A web app's
 `Authenticated connection` line gains a `gwops` object naming the app and its TLS modes and
-ports.
+ports. In `legacy` wire-format mode (the default), a category-keyed recording or HTTP audit line
+gains `logger` and `message` members; see [Choose a wire format](#choose-a-wire-format).
 
 > **Note:** whether recording is on or off, gwops relays the gateway's operational (`system`)
 > lines to `docker logs` as `gateway.system` events, including each `Authenticated connection`
@@ -131,7 +137,8 @@ HTTPServer(("0.0.0.0", 8000), Ingest).serve_forever()
 A resent line is byte-identical to the first copy, so a hash of the line is a safe duplicate
 key. Receivers that index fields can dedupe on them instead: recording lines carry `conn_id`
 and `asciicast_sequence_num` (plus `ssh.channel.id` for SSH, `request_id` for Kubernetes), and
-HTTP audit lines carry `conn_id` and `request_id`. The wire format reference lists the fields.
+HTTP audit lines carry `conn_id` and `request_id`. PostgreSQL audit lines have no such key; hash
+them. The wire format reference lists the fields.
 
 Put a TLS-terminating proxy in front of it before you ship real recordings.
 
@@ -178,7 +185,9 @@ product has been tested against the shipper.
 
 Gatorcast is a separate recording-ingest and playback service that implements this contract.
 To use it, set `recording.receiver_url` to its base URL and `GWOPS_RECORDING_TOKEN` to its
-ingest token.
+ingest token. A Gatorcast release that predates category-keyed line support needs
+`wire_format: legacy`; one with that support works with `gateway`. PostgreSQL audit needs
+Gatorcast 0.8.0 or later.
 
 ### 2. Turn recording on in the seed
 
@@ -195,6 +204,46 @@ recording:
 cross the network in cleartext.
 
 `recording.enabled: true` without `receiver_url` is refused when the seed loads.
+
+#### Choose a wire format
+
+`recording.wire_format` decides what the receiver gets for category-keyed lines. It is
+seed-only and read at startup.
+
+| Value | Pick it when | Sent |
+| --- | --- | --- |
+| `legacy` (default) | The receiver keys on `logger` and `message`: any receiver written to the contract's logger-keyed shapes. | Category-keyed recording and HTTP audit lines with `logger` and `message` added; logger-keyed lines unchanged. No PostgreSQL audit. |
+| `gateway` | The receiver understands category-keyed lines, such as Gatorcast with category-keyed line support. | Every line exactly as the gateway wrote it. |
+
+A receiver that does not understand category-keyed lines needs `legacy`: in `gateway` mode it
+receives lines with no `logger`, may accept them with a `2xx` and not store them, and gwops
+cannot tell. A receiver that understands both shapes works with either value; with `legacy` it
+sees lines that carry both `logger` and `category`.
+
+Lines already spooled keep the form they were spooled in when you change the value.
+
+#### PostgreSQL audit
+
+To ship the gateway's PostgreSQL audit lines (`pg.*` events), set both keys:
+
+```yaml
+recording:
+  wire_format: gateway
+  ship_postgres: true
+```
+
+The seed is refused at load if `ship_postgres: true` is set with `wire_format: legacy`, or with a
+`receiver_url` that is not `https://`. Both keys are seed-only. The receiver must understand
+`pg.*` lines (for Gatorcast, release 0.8.0 or later).
+
+> **Security:** `pg.*` lines carry SQL text, bind parameters and function arguments unredacted,
+> including role passwords. Lines the receiver has not acknowledged sit in the spool on disk, up
+> to `recording.spool_max_bytes`. Use a receiver and storage you would trust with database
+> credentials.
+
+With `ship_postgres: false` (the default), `pg.*` lines are never sent and are counted as
+`postgres_disabled`. If you turn it off after lines were spooled, those spooled `pg.*` lines are
+withheld at ship time, counted as `postgres_disabled`, and `shipper.postgres_withheld` is logged.
 
 ### 3. Set the token
 
@@ -256,8 +305,11 @@ curl -s -H "Authorization: Bearer $TOKEN" $BASE/status | jq .shipper
   "shipping": true,
   "pending_lines": 0,
   "pending_bytes": 0,
-  "dropped_lines": {"not_json": 7, "not_allowlisted": 212, "too_long": 0, "spool_failed": 0},
+  "dropped_lines": {"not_json": 7, "not_allowlisted": 212, "too_long": 0, "spool_failed": 0, "postgres_disabled": 0},
+  "wire_format": "legacy",
   "enrich_failed": 0,
+  "shim_failed": 0,
+  "unspliced": 0,
   "enrichment": {"active": true, "last_update_at": "2026-10-08T18:56:40+00:00", "apps": 2},
   "last_success_at": "2026-10-08T18:56:49+00:00"
 }
@@ -265,6 +317,9 @@ curl -s -H "Authorization: Bearer $TOKEN" $BASE/status | jq .shipper
 
 - `mode` is `spool`. `disabled` means recording is off in the effective state at startup.
 - `shipping` is `true`. `false` means `GWOPS_RECORDING_TOKEN` was not set at startup.
+- `wire_format` is the mode you set. `shim_failed` and `unspliced` stay `0`; a nonzero value
+  means lines were shipped without the `legacy` members (see
+  [Log events](../reference/log-events.md#recording-delivery)).
 - Open an SSH session through the gateway, run a few commands and exit. `pending_lines` rises
   and drains back to 0, and `last_success_at` advances.
 - On the receiver, the session's `session_recording` lines appear, together with its

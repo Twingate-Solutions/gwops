@@ -510,6 +510,19 @@ class RecordingSettings(_StrictModel):
     enabled: bool = False
     receiver_url: str | None = None
     spool_max_bytes: int = 256 * 1024 * 1024
+    wire_format: Literal["legacy", "gateway"] = "legacy"
+    """Line shape sent to the receiver: ``legacy`` or ``gateway`` (the gateway's own lines)."""
+    ship_postgres: bool = False
+    """Also ship PostgreSQL audit lines (``pg.*``); needs ``wire_format: gateway``."""
+
+    @field_validator("wire_format", mode="before")
+    @classmethod
+    def _known_wire_format(cls, value: Any) -> Any:
+        if value not in ("legacy", "gateway"):
+            raise ValueError(
+                f"recording.wire_format must be 'legacy' or 'gateway' (got {value!r})"
+            )
+        return value
 
     @field_validator("spool_max_bytes")
     @classmethod
@@ -533,6 +546,22 @@ class RecordingSettings(_StrictModel):
                     "recording.receiver_url must be an http:// or https:// URL "
                     f"(got {self.receiver_url!r}); prefer https:// — plain http "
                     "ships the GWOPS_RECORDING_TOKEN and recordings in cleartext"
+                )
+        if self.ship_postgres:
+            if self.wire_format == "legacy":
+                raise ValueError(
+                    "recording.ship_postgres=true requires recording.wire_format: gateway "
+                    "(PostgreSQL audit lines have no legacy shape); set "
+                    "recording.wire_format: gateway, or drop recording.ship_postgres"
+                )
+            if (
+                self.receiver_url is not None
+                and urlsplit(self.receiver_url).scheme.lower() != "https"
+            ):
+                raise ValueError(
+                    "recording.ship_postgres=true requires an https:// "
+                    "recording.receiver_url: PostgreSQL audit carries SQL, bind "
+                    f"parameters and role passwords (got {self.receiver_url!r})"
                 )
         return self
 

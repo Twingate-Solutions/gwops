@@ -233,6 +233,8 @@ Delivery of session recordings and audit lines to a recording receiver. Off by d
 | `enabled` | boolean | `false` | `true` requires `receiver_url`. | yes (takes effect at restart) |
 | `receiver_url` | string | `null` | Base URL of the recording receiver; gwops POSTs to `<url>/ingest`. Scheme `http` or `https`. | no |
 | `spool_max_bytes` | integer | `268435456` (256 MiB) | At least `16777216` (16 MiB). | yes (takes effect at restart) |
+| `wire_format` | string | `legacy` | `legacy` or `gateway`. `legacy` adds `logger` and `message` to category-keyed recording and HTTP audit lines; `gateway` sends every line exactly as the gateway wrote it. See [Wire-format modes](recording-wire-format.md#wire-format-modes). | no |
+| `ship_postgres` | boolean | `false` | `true` also ships PostgreSQL audit (`pg.*`) lines. Requires `wire_format: gateway` and an `https://` `receiver_url`. | no |
 
 Notes:
 
@@ -240,7 +242,13 @@ Notes:
 - The bearer token comes from `GWOPS_RECORDING_TOKEN`, never from the seed. With recording on and the
   token unset, lines spool locally and ship after a restart supplies it.
 - An `http://` URL is accepted and logs `shipper.insecure_transport` at startup: the token and the
-  recordings travel in cleartext. Prefer `https://`.
+  recordings travel in cleartext. Prefer `https://`. With `ship_postgres: true`, an `http://` URL is
+  refused.
+- `wire_format` and `ship_postgres` are seed-only: an overlay that sets either is refused (`422`),
+  because they widen what leaves the container.
+- PostgreSQL audit lines carry SQL text, bind parameters and function arguments unredacted,
+  including role passwords. Enable `ship_postgres` only for a receiver that is trusted to hold
+  database credentials.
 - Recording settings are read once at startup. A change through the seed or an overlay is stored
   immediately but takes effect only after a restart.
 
@@ -355,6 +363,9 @@ never creates groups or policies. See [Access control](../guides/access-control.
 | Served names in public mode | Any upstream address host or web-app alias is an IP literal, the in-cluster API name, a single-label name, not a valid DNS name, or outside every zone; or is covered by no certificate's `names`, or by more than one. |
 | Recording URL | `recording.enabled: true` without `receiver_url`, or a URL whose scheme is not `http` or `https`. |
 | Spool bound | `recording.spool_max_bytes` below 16 MiB. |
+| Wire format | `recording.wire_format` is neither `legacy` nor `gateway`. |
+| PostgreSQL shipping needs `gateway` | `recording.ship_postgres: true` with `recording.wire_format: legacy`. |
+| PostgreSQL shipping needs HTTPS | `recording.ship_postgres: true` with a `receiver_url` whose scheme is not `https`. |
 | One Kubernetes cluster | More than one `k8s_clusters` entry (refused at render, not at load). |
 | Automation token | `GWOPS_AUTOMATION_TOKEN` set without both allowlists, or equal to `GWOPS_ADMIN_TOKEN` (startup aborts). |
 
@@ -440,6 +451,8 @@ recording:
   enabled: true
   receiver_url: https://recordings.example.com   # gwops POSTs to /ingest
   spool_max_bytes: 268435456
+  wire_format: legacy                            # or gateway
+  ship_postgres: false
 
 admin_api:
   bind: 127.0.0.1

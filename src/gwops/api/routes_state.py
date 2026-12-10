@@ -156,11 +156,23 @@ class _PreviewStore:
 
 
 # Overlays may only touch operational config. Identity/trust config (`twingate`, `ca`,
-# `admin_api`) and `recording.receiver_url` are seed-only: letting an overlay redirect them
-# or a credential file path would let the admin token exfiltrate the API key, the recordings
-# or the CA private key.
+# `admin_api`) and the `recording` keys that decide where or what leaves the container
+# (`receiver_url`, `wire_format`, `ship_postgres`) are seed-only: letting an overlay redirect
+# them or a credential file path would let the admin token exfiltrate the API key, the
+# recordings, PostgreSQL audit or the CA private key.
 _OVERLAY_ALLOWED_TOP_KEYS = frozenset({kind.state_field for kind in KINDS} | {"recording"})
-_OVERLAY_FORBIDDEN_RECORDING_KEYS = frozenset({"receiver_url"})
+_SEED_ONLY_WIDENING = (
+    "seed-only: it widens what leaves the container (line shapes / PostgreSQL audit with "
+    "SQL and passwords), so the admin token must not change it"
+)
+_OVERLAY_FORBIDDEN_RECORDING_REASONS: dict[str, str] = {
+    "receiver_url": (
+        "the recording destination is seed-only (it carries the GWOPS_RECORDING_TOKEN on egress)."
+    ),
+    "wire_format": _SEED_ONLY_WIDENING,
+    "ship_postgres": _SEED_ONLY_WIDENING,
+}
+_OVERLAY_FORBIDDEN_RECORDING_KEYS = frozenset(_OVERLAY_FORBIDDEN_RECORDING_REASONS)
 
 
 def _reject_forbidden_overlay_keys(patch: dict[str, Any]) -> None:
@@ -182,8 +194,8 @@ def _reject_forbidden_overlay_keys(patch: dict[str, Any]) -> None:
             raise HTTPException(
                 status_code=422,
                 detail=(
-                    f"overlay may not set recording.{bad_rec[0]}: the recording "
-                    "destination is seed-only (it carries the GWOPS_RECORDING_TOKEN on egress)."
+                    f"overlay may not set recording.{bad_rec[0]}: "
+                    f"{_OVERLAY_FORBIDDEN_RECORDING_REASONS[bad_rec[0]]}"
                 ),
             )
 
@@ -615,7 +627,11 @@ def _shipper_status(deps: GwopsDeps) -> dict[str, Any]:
     The spool/shipper pair built at bootstrap, with live lag counters; ``shipping`` is
     False when ``GWOPS_RECORDING_TOKEN`` was missing (lines spool locally); ``dropped_lines``
     counts lines the filter did not spool, by reason; ``enrich_failed`` counts lines shipped
-    unchanged because enrichment failed; ``enrichment`` reports the web-app index's freshness.
+    unchanged because enrichment failed; ``shim_failed`` counts lines shipped unchanged because
+    the legacy wire-format splice failed; ``unspliced`` counts lines shipped without the splice
+    because their wire-format version is unsupported (shipped, not dropped); ``wire_format``
+    is the mode read at startup;
+    ``enrichment`` reports the web-app index's freshness.
     ``disabled`` when recording is off.
     """
     if deps.spool is None:
@@ -626,7 +642,10 @@ def _shipper_status(deps: GwopsDeps) -> dict[str, Any]:
         "pending_lines": deps.spool.pending_lines,
         "pending_bytes": deps.spool.pending_bytes,
         "dropped_lines": deps.drops.snapshot(),
+        "wire_format": deps.wire_format,
         "enrich_failed": deps.drops.enrich_failed,
+        "shim_failed": deps.drops.shim_failed,
+        "unspliced": deps.drops.unspliced,
         "enrichment": _enrichment_status(deps),
         "last_success_at": (
             _iso(deps.shipper.lag.last_success_at) if deps.shipper is not None else None

@@ -1,5 +1,6 @@
 """Counts of gateway lines not shipped, by reason; no line content is ever held."""
 
+import os
 import time
 from collections.abc import Callable
 from typing import Any
@@ -12,14 +13,23 @@ logger = structlog.get_logger(__name__)
 
 
 class DropCounters:
-    """Per-reason drop counts since process start, with change tracking for the periodic log."""
+    """Per-reason drop counts since process start, with change tracking for the periodic log.
+
+    Also counts lines shipped unchanged because enrichment failed (`enrich_failed`) or because
+    the legacy wire-format splice failed (`shim_failed`), and lines shipped without the splice
+    because their `version` is unsupported (`unspliced`); none of these is a drop.
+    """
 
     def __init__(self) -> None:
-        """Start every reason, and the enrichment failure count, at zero."""
+        """Start every reason, and the enrichment and splice failure counts, at zero."""
         self._counts: dict[DropReason, int] = dict.fromkeys(DropReason, 0)
         self._logged: dict[DropReason, int] = dict(self._counts)
         self._enrich_failed = 0
         self._enrich_failed_logged = 0
+        self._shim_failed = 0
+        self._shim_failed_logged = 0
+        self._unspliced = 0
+        self._unspliced_logged = 0
 
     def count(self, reason: DropReason, n: int = 1) -> None:
         """Record `n` dropped lines (one by default)."""
@@ -34,17 +44,57 @@ class DropCounters:
         """Lines shipped unchanged because enrichment failed, since process start."""
         return self._enrich_failed
 
+    def count_shim_failed(self) -> None:
+        """Record one line shipped unchanged because the wire-format splice failed."""
+        self._shim_failed += 1
+
+    @property
+    def shim_failed(self) -> int:
+        """Lines shipped unchanged because the wire-format splice failed, since process start."""
+        return self._shim_failed
+
+    def count_unspliced(self) -> None:
+        """Record one line shipped unspliced because its wire-format version is unsupported."""
+        self._unspliced += 1
+
+    @property
+    def unspliced(self) -> int:
+        """Lines shipped unspliced for an unsupported version, since process start."""
+        return self._unspliced
+
     def snapshot(self) -> dict[str, int]:
         """Counts keyed by reason value, all reasons present."""
         return {reason.value: n for reason, n in self._counts.items()}
 
     def take_changed(self) -> dict[str, int] | None:
-        """Counts plus `enrich_failed` if any changed since the last call that returned them."""
-        if self._counts == self._logged and self._enrich_failed == self._enrich_failed_logged:
+        """Counts plus the three shipped-unchanged counts, if any changed since the last call."""
+        if (
+            self._counts == self._logged
+            and self._enrich_failed == self._enrich_failed_logged
+            and self._shim_failed == self._shim_failed_logged
+            and self._unspliced == self._unspliced_logged
+        ):
             return None
         self._logged = dict(self._counts)
         self._enrich_failed_logged = self._enrich_failed
-        return {**self.snapshot(), "enrich_failed": self._enrich_failed}
+        self._shim_failed_logged = self._shim_failed
+        self._unspliced_logged = self._unspliced
+        return {
+            **self.snapshot(),
+            "enrich_failed": self._enrich_failed,
+            "shim_failed": self._shim_failed,
+            "unspliced": self._unspliced,
+        }
+
+
+def location(exc: BaseException) -> str | None:
+    """``file:line`` of the innermost traceback frame, without any line content."""
+    tb = exc.__traceback__
+    while tb is not None and tb.tb_next is not None:
+        tb = tb.tb_next
+    if tb is None:
+        return None
+    return f"{os.path.basename(tb.tb_frame.f_code.co_filename)}:{tb.tb_lineno}"
 
 
 class FailureLog:

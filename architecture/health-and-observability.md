@@ -67,7 +67,7 @@ snapshot. Each block answers one question:
 | `tls` | `mode` (`static`, `static+on_demand`, `public`) and the on-demand `warning` |
 | `jwks` | Reachability of the tenant key set: `ok`, `checked_at`, `error_class`, `reason`; `null` before the first check |
 | `housekeeping` | `errors` from the last garbage collection and whether the last pass ran it |
-| `shipper` | `{"mode": "disabled"}` with recording off; otherwise `shipping`, `pending_lines`, `pending_bytes`, `dropped_lines` by reason, `enrich_failed`, `enrichment`, `last_success_at` |
+| `shipper` | `{"mode": "disabled"}` with recording off; otherwise `shipping`, `pending_lines`, `pending_bytes`, `dropped_lines` by reason (five), `wire_format`, `enrich_failed`, `shim_failed`, `unspliced`, `enrichment`, `last_success_at` |
 | `state_error` | The load error when the effective state does not currently load, else `null` |
 
 `/status` is built to keep answering while something is broken. The effective state is loaded

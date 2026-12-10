@@ -19,17 +19,22 @@ from tests.on_demand_support import make_settings
 
 FIXTURE = Path(__file__).parent.parent / "fixtures" / "webapp_gateway_lines.ndjson"
 RECORDING_FIXTURE = Path(__file__).parent.parent / "fixtures" / "ga_recording_lines.ndjson"
+CATEGORY_FIXTURE = Path(__file__).parent.parent / "fixtures" / "category_keyed_lines.ndjson"
 GW = "g-1"
 OTHER_GW = "g-2"
 
-_SEED = """\
-twingate:
-  network: acme
-  gateway_id: g-1
-recording:
-  enabled: true
-  receiver_url: http://gatorcast.test:8000
-"""
+
+def _seed(wire_format: str = "legacy", *, ship_postgres: bool = False) -> str:
+    """A recording seed; PostgreSQL shipping needs https (nothing is dialled in these tests)."""
+    scheme = "https" if ship_postgres else "http"
+    return (
+        "twingate:\n  network: acme\n  gateway_id: g-1\n"
+        "recording:\n  enabled: true\n"
+        f"  receiver_url: {scheme}://gatorcast.test:8000\n"
+        f"  wire_format: {wire_format}\n"
+        f"  ship_postgres: {str(ship_postgres).lower()}\n"
+    )
+
 
 # Hand-checked against the fixture: 158 lines = 151 JSON + 7 plain text (the `Error: use of closed
 # network connection` line and the cobra usage block, with its blank line, that the GA binary
@@ -238,6 +243,169 @@ class TestRecordingFixture:
         assert result.drops.snapshot() == expected_drops(not_allowlisted=3)
 
 
+def _category_lines() -> list[bytes]:
+    return CATEGORY_FIXTURE.read_bytes().splitlines()
+
+
+def _shape(line: bytes) -> tuple[str, str]:
+    obj = json.loads(line)
+    return (obj.get("category") or obj["logger"], obj.get("event") or obj.get("message", ""))
+
+
+# Hand-checked against the fixture: 20 lines = 3 logger-keyed `system` (2 `Authenticated
+# connection`, 1 `Starting SSH proxy`) + 1 SSH audit event + 5 recording (3 SSH, 2 Kubernetes)
+# + 2 HTTP audit + 9 `pg.*` (the last, a failed `pg.connect`, has a top-level `error`).
+CATEGORY_LINES = 20
+CATEGORY_PG = 9
+CATEGORY_NOT_ALLOWLISTED = 2  # `Starting SSH proxy` and the SSH audit event
+CATEGORY_KEPT_NON_PG = 9
+LEGACY_SPLICED_SHAPES = {
+    ("audit", "API request completed"): 1,
+    ("audit", "API request failed"): 1,
+    ("session_recording", "session recording"): 3,
+    ("session_recording", "session finished"): 2,
+}
+
+
+class TestCategoryKeyedFixture:
+    """Hand-built gateway-master line shapes: placeholders only, and the filter's verdicts."""
+
+    def test_shape_and_hygiene(self) -> None:
+        text = CATEGORY_FIXTURE.read_text(encoding="utf-8")
+        lines = _category_lines()
+        assert CATEGORY_FIXTURE.read_bytes().endswith(b"\n")
+        assert len(lines) == CATEGORY_LINES
+        assert "@" not in text
+        assert re.search(r"[A-Za-z0-9-]+\.twingate\.com", text) is None
+        assert re.findall(r"\b(?:\d{1,3}\.){3}\d{1,3}\b", text) == []
+        checked = 0
+        for token in set(re.findall(r"[A-Za-z0-9+/]{16,}={0,2}", text)):
+            try:
+                decoded = base64.b64decode(token, validate=True).decode("ascii")
+            except (binascii.Error, UnicodeDecodeError):
+                continue
+            if decoded.startswith(_TWINGATE_ID_KINDS):
+                checked += 1
+                assert "placeholder" in decoded, decoded
+        assert checked >= 2  # the user id and the resource id
+
+    def test_the_recorded_shapes_carry_the_gateway_field_types(self) -> None:
+        objs = [json.loads(line) for line in _category_lines()]
+        recordings = [o for o in objs if o.get("category") == "session_recording"]
+        assert len(recordings) == 5
+        assert all(isinstance(o["asciicast"], str) for o in recordings)
+        assert all(isinstance(o["asciicast_sequence_num"], int) for o in recordings)
+        assert [o["asciicast_final"] for o in recordings] == [False, False, True, False, True]
+        assert all("event" not in o for o in recordings)
+        category_keyed = [o for o in objs if "category" in o]
+        assert {o["version"] for o in category_keyed} == {"1"}
+        assert all("logger" not in o and "message" not in o for o in category_keyed)
+        http = [o for o in objs if o.get("event", "").startswith("API request")]
+        assert [o["event"] for o in http] == ["API request completed", "API request failed"]
+        assert all(o["request"]["headers"]["Authorization"] == ["REDACTED"] for o in http)
+        pg = [o for o in objs if o.get("event", "").startswith("pg.")]
+        assert len(pg) == CATEGORY_PG
+        failed = [o for o in pg if "postgresql" not in o]
+        assert [o["error"] for o in failed] == ["credential_failed"]
+        assert all(o["postgresql"]["process_id"] == 4242 for o in pg if "postgresql" in o)
+
+    def test_verdicts_without_postgres_shipping(self) -> None:
+        lines = _category_lines()
+        verdicts = [classify(line) for line in lines]
+        kept = Counter(_shape(line) for line, v in zip(lines, verdicts, strict=True) if v.keep)
+        assert kept == {
+            ("system", "Authenticated connection"): 2,
+            ("audit", "API request completed"): 1,
+            ("audit", "API request failed"): 1,
+            ("session_recording", ""): 5,
+        }
+        assert Counter(v.reason for v in verdicts if not v.keep) == {
+            DropReason.POSTGRES_DISABLED: CATEGORY_PG,
+            DropReason.NOT_ALLOWLISTED: CATEGORY_NOT_ALLOWLISTED,
+        }
+
+    def test_verdicts_with_postgres_shipping_keep_every_pg_event(self) -> None:
+        verdicts = [classify(line, postgres=True) for line in _category_lines()]
+        assert sum(v.keep for v in verdicts) == CATEGORY_KEPT_NON_PG + CATEGORY_PG
+        assert Counter(v.reason for v in verdicts if not v.keep) == {
+            DropReason.NOT_ALLOWLISTED: CATEGORY_NOT_ALLOWLISTED
+        }
+        pg_events = {_shape(line)[1] for line in _category_lines() if b'"event":"pg.' in line}
+        assert pg_events == {
+            "pg.connect", "pg.query", "pg.parse", "pg.bind", "pg.execute", "pg.result",
+            "pg.ready", "pg.disconnect",
+        }  # fmt: skip
+
+
+class TestCategoryKeyedReplay:
+    """The mixed fixture through the real stderr callback, once per wire format."""
+
+    async def test_legacy_mode_splices_recording_and_http_audit_and_withholds_postgres(
+        self, fake_gateway: Callable[..., Path], tmp_path: Path
+    ) -> None:
+        result = await _replay_bootstrap(fake_gateway, tmp_path)
+        assert result.spool is not None
+        originals = _category_lines()
+        for line in originals:
+            result.process._on_stderr_line(line)
+
+        spooled = [s.encode() for s in result.spool.read_batch(max_lines=100)[0]]
+        kept = [line for line in originals if classify(line).keep]
+        assert len(spooled) == len(kept) == CATEGORY_KEPT_NON_PG
+        assert result.drops.snapshot() == expected_drops(
+            postgres_disabled=CATEGORY_PG, not_allowlisted=CATEGORY_NOT_ALLOWLISTED
+        )
+
+        system_pairs = [(g, o) for g, o in zip(spooled, kept, strict=True) if b'"logger"' in o]
+        assert len(system_pairs) == 2
+        assert all(got == original for got, original in system_pairs)  # system: byte-identical
+
+        category_pairs = [(g, o) for g, o in zip(spooled, kept, strict=True) if b'"category"' in o]
+        assert all(got.startswith(original[:-1]) for got, original in category_pairs)
+        assert all(got.endswith(b"}") for got, _ in category_pairs)
+        spliced = [json.loads(got) for got, _ in category_pairs]
+        originals_parsed = [json.loads(original) for _, original in category_pairs]
+        # Every original key keeps its value; only `logger` and `message` are added.
+        assert all(
+            {**o, "logger": s["logger"], "message": s["message"]} == s
+            for s, o in zip(spliced, originals_parsed, strict=True)
+        )
+        assert Counter((s["logger"], s["message"]) for s in spliced) == LEGACY_SPLICED_SHAPES
+        assert b'"postgresql"' not in b"".join(spooled)
+
+    async def test_gateway_mode_with_postgres_spools_every_kept_line_byte_identical(
+        self, fake_gateway: Callable[..., Path], tmp_path: Path
+    ) -> None:
+        result = await _replay_bootstrap(
+            fake_gateway, tmp_path, wire_format="gateway", ship_postgres=True
+        )
+        assert result.spool is not None
+        originals = _category_lines()
+        for line in originals:
+            result.process._on_stderr_line(line)
+
+        spooled = [s.encode() for s in result.spool.read_batch(max_lines=100)[0]]
+        assert spooled == [line for line in originals if classify(line, postgres=True).keep]
+        assert len(spooled) == CATEGORY_KEPT_NON_PG + CATEGORY_PG
+        assert sum(b'"event":"pg.' in line for line in spooled) == CATEGORY_PG
+        assert result.drops.snapshot() == expected_drops(not_allowlisted=CATEGORY_NOT_ALLOWLISTED)
+
+    async def test_gateway_mode_without_postgres_ships_category_lines_unspliced(
+        self, fake_gateway: Callable[..., Path], tmp_path: Path
+    ) -> None:
+        result = await _replay_bootstrap(fake_gateway, tmp_path, wire_format="gateway")
+        assert result.spool is not None
+        originals = _category_lines()
+        for line in originals:
+            result.process._on_stderr_line(line)
+
+        spooled = [s.encode() for s in result.spool.read_batch(max_lines=100)[0]]
+        assert spooled == [line for line in originals if classify(line).keep]
+        assert result.drops.snapshot() == expected_drops(
+            postgres_disabled=CATEGORY_PG, not_allowlisted=CATEGORY_NOT_ALLOWLISTED
+        )
+
+
 def _app(name: str, gateway_id: str = GW, *, managed: bool = True) -> RemoteWebApp:
     return RemoteWebApp(
         id=f"r-{name}-{gateway_id}",
@@ -255,10 +423,15 @@ def _app(name: str, gateway_id: str = GW, *, managed: bool = True) -> RemoteWebA
 
 
 async def _replay_bootstrap(
-    fake_gateway: Callable[..., Path], tmp_path: Path
+    fake_gateway: Callable[..., Path],
+    tmp_path: Path,
+    *,
+    wire_format: str = "legacy",
+    ship_postgres: bool = False,
 ) -> BootstrapResult:
     """Bootstrap with the gateway held down, so only the test writes to the stderr callback."""
-    result = await bootstrap(make_settings(tmp_path, fake_gateway(stderr_ticks=False), _SEED))
+    seed = _seed(wire_format, ship_postgres=ship_postgres)
+    result = await bootstrap(make_settings(tmp_path, fake_gateway(stderr_ticks=False), seed))
     assert not result.gateway_started
     return result
 

@@ -288,6 +288,18 @@ recording:
                                             # Minimum 16777216 (16 MiB, the longest gateway
                                             # line gwops accepts); a smaller value is
                                             # refused at startup.
+  # wire_format: legacy                     # line shape sent to the receiver. legacy (default)
+                                            # adds logger and message to category-keyed
+                                            # recording and HTTP audit lines, so a receiver
+                                            # that keys on logger reads them; gateway sends
+                                            # every line exactly as the gateway wrote it.
+                                            # Seed-only: the admin API cannot change it.
+  # ship_postgres: false                    # also ship PostgreSQL audit (pg.*) lines. They
+                                            # carry SQL, bind parameters and role passwords
+                                            # unredacted. Requires wire_format: gateway and an
+                                            # https:// receiver_url; refused at startup
+                                            # otherwise. Seed-only: the admin API cannot
+                                            # change it.
 
 # --- gwops admin API ----------------------------------------------------------------
 # Bearer-authenticated (GWOPS_ADMIN_TOKEN) control API. The code default is 127.0.0.1;
