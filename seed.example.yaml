@@ -289,10 +289,14 @@ recording:
                                             # line gwops accepts); a smaller value is
                                             # refused at startup.
   # wire_format: legacy                     # line shape sent to the receiver. legacy (default)
-                                            # adds logger and message to category-keyed
-                                            # recording and HTTP audit lines, so a receiver
-                                            # that keys on logger reads them; gateway sends
-                                            # every line exactly as the gateway wrote it.
+                                            # rewrites category-keyed lines for a receiver
+                                            # that keys on logger: recordings gain logger and
+                                            # message, each request's http.* events become one
+                                            # API request completed/failed line, and a
+                                            # connection start gains resource_type and
+                                            # resource_address. gateway sends every line
+                                            # exactly as the gateway wrote it and needs a
+                                            # receiver that reads the http.* events.
                                             # Seed-only: the admin API cannot change it.
   # ship_postgres: false                    # also ship PostgreSQL audit (pg.*) lines. They
                                             # carry SQL, bind parameters and role passwords

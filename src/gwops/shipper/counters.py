@@ -16,8 +16,11 @@ class DropCounters:
     """Per-reason drop counts since process start, with change tracking for the periodic log.
 
     Also counts lines shipped unchanged because enrichment failed (`enrich_failed`) or because
-    the legacy wire-format splice failed (`shim_failed`), and lines shipped without the splice
-    because their `version` is unsupported (`unspliced`); none of these is a drop.
+    the legacy wire-format splice failed (`shim_failed`), lines shipped without some or all of
+    the members that splice adds (`unspliced`), and legacy-mode responses shipped without their
+    request's headers (`unjoined`); none of these is a drop. `legacy_merged` counts the
+    `http.request` and `http.disconnect` lines that legacy mode does not ship; it moves with
+    every request, so it never triggers the periodic log by itself.
     """
 
     def __init__(self) -> None:
@@ -30,6 +33,9 @@ class DropCounters:
         self._shim_failed_logged = 0
         self._unspliced = 0
         self._unspliced_logged = 0
+        self._unjoined = 0
+        self._unjoined_logged = 0
+        self._legacy_merged = 0
 
     def count(self, reason: DropReason, n: int = 1) -> None:
         """Record `n` dropped lines (one by default)."""
@@ -54,36 +60,58 @@ class DropCounters:
         return self._shim_failed
 
     def count_unspliced(self) -> None:
-        """Record one line shipped unspliced because its wire-format version is unsupported."""
+        """Record one line shipped without some or all of its added members."""
         self._unspliced += 1
 
     @property
     def unspliced(self) -> int:
-        """Lines shipped unspliced for an unsupported version, since process start."""
+        """Lines shipped without some or all of their added members, since process start."""
         return self._unspliced
+
+    def count_unjoined(self) -> None:
+        """Record one response shipped without its request because none was held."""
+        self._unjoined += 1
+
+    @property
+    def unjoined(self) -> int:
+        """Responses shipped without their request's headers, since process start."""
+        return self._unjoined
+
+    def count_legacy_merged(self) -> None:
+        """Record one `http.request` or `http.disconnect` line that legacy mode does not ship."""
+        self._legacy_merged += 1
+
+    @property
+    def legacy_merged(self) -> int:
+        """Lines legacy mode does not ship by design, since process start."""
+        return self._legacy_merged
 
     def snapshot(self) -> dict[str, int]:
         """Counts keyed by reason value, all reasons present."""
         return {reason.value: n for reason, n in self._counts.items()}
 
     def take_changed(self) -> dict[str, int] | None:
-        """Counts plus the three shipped-unchanged counts, if any changed since the last call."""
+        """Every count, if any but `legacy_merged` changed since the last call."""
         if (
             self._counts == self._logged
             and self._enrich_failed == self._enrich_failed_logged
             and self._shim_failed == self._shim_failed_logged
             and self._unspliced == self._unspliced_logged
+            and self._unjoined == self._unjoined_logged
         ):
             return None
         self._logged = dict(self._counts)
         self._enrich_failed_logged = self._enrich_failed
         self._shim_failed_logged = self._shim_failed
         self._unspliced_logged = self._unspliced
+        self._unjoined_logged = self._unjoined
         return {
             **self.snapshot(),
             "enrich_failed": self._enrich_failed,
             "shim_failed": self._shim_failed,
             "unspliced": self._unspliced,
+            "unjoined": self._unjoined,
+            "legacy_merged": self._legacy_merged,
         }
 
 

@@ -269,6 +269,32 @@ class TestStatus:
         assert shipper["unspliced"] == 3
         assert "unspliced" not in shipper["dropped_lines"]
 
+    async def test_status_reports_merged_and_unjoined_lines_outside_the_dropped_lines(
+        self, bundle: DepsBundle, tmp_path: Path
+    ) -> None:
+        spool = Spool(tmp_path / "spool", max_bytes=1024 * 1024)
+        deps = replace(bundle.deps, spool=spool, shipper=None)
+        deps.drops.count_legacy_merged()
+        deps.drops.count_legacy_merged()
+        deps.drops.count_unjoined()
+        async with _app_client(deps) as client:
+            shipper = (await client.get("/status")).json()["shipper"]
+        assert len(shipper["dropped_lines"]) == 5
+        assert shipper["legacy_merged"] == 2
+        assert shipper["unjoined"] == 1
+        assert {"legacy_merged", "unjoined"}.isdisjoint(shipper["dropped_lines"])
+        assert shipper["unspliced"] == 0
+
+    async def test_status_reports_zero_unjoined_by_default(
+        self, bundle: DepsBundle, tmp_path: Path
+    ) -> None:
+        spool = Spool(tmp_path / "spool", max_bytes=1024 * 1024)
+        deps = replace(bundle.deps, spool=spool, shipper=None)
+        async with _app_client(deps) as client:
+            shipper = (await client.get("/status")).json()["shipper"]
+        assert shipper["unjoined"] == 0
+        assert shipper["legacy_merged"] == 0
+
     async def test_status_reports_zero_unspliced_by_default(
         self, bundle: DepsBundle, tmp_path: Path
     ) -> None:

@@ -122,7 +122,10 @@ class WebAppIndex:
         """Return `line` with the ``gwops`` object spliced in, or unchanged; never raises.
 
         `obj` is `line` parsed. Only an ``Authenticated connection`` line of a ``WEB_APP``
-        connection without a top-level ``gwops`` key is touched.
+        connection without a top-level ``gwops`` key is touched. The resource type and address
+        come from the nested ``resource`` object when there is one, else from the top-level
+        ``resource_type`` and ``resource_address``. A connection line without a type, or a web
+        app's without an address, counts as failed: the gateway has changed the line's shape.
         """
         try:
             return self._splice(line, obj)
@@ -137,19 +140,25 @@ class WebAppIndex:
         if (
             obj.get("logger") != _SYSTEM_LOGGER
             or obj.get("message") != _AUTHENTICATED
-            or obj.get("resource_type") != _WEB_APP
             or "gwops" in obj
         ):
             return line
+        resource_type, address = _resource(obj)
+        if not isinstance(resource_type, str):
+            raise TypeError("connection line has no resource type")
+        if resource_type != _WEB_APP:
+            return line
+        if not isinstance(address, str):
+            raise TypeError("web-app connection line has no resource address")
         body = line.rstrip()
         if not body.endswith(b"}"):
             return line
         cut = len(body) - 1
-        payload = json.dumps(self._gwops(obj.get("resource_address")), separators=(",", ":"))
+        payload = json.dumps(self._gwops(address), separators=(",", ":"))
         return b"".join((line[:cut], b',"gwops":', payload.encode("ascii"), line[cut:]))
 
-    def _gwops(self, address: object) -> dict[str, Any]:
-        found = self._by_address.get(address, ()) if isinstance(address, str) else ()
+    def _gwops(self, address: str) -> dict[str, Any]:
+        found = self._by_address.get(address, ())
         head: dict[str, Any] = {"schema": SCHEMA, "gateway_id": self._gateway_id}
         if len(found) > 1:
             return {**head, "match": "ambiguous"}
@@ -166,6 +175,14 @@ class WebAppIndex:
             "upstream_tls": app.upstream_tls,
             "upstream_port": app.upstream_port,
         }
+
+
+def _resource(obj: Mapping[str, Any]) -> tuple[object, object]:
+    """The connection's resource type and address, nested object first."""
+    nested = obj.get("resource")
+    if isinstance(nested, Mapping):
+        return nested.get("type"), nested.get("address")
+    return obj.get("resource_type"), obj.get("resource_address")
 
 
 def _declared_names(managed_ids: Mapping[str, str]) -> dict[str, str]:

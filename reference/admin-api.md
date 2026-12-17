@@ -349,9 +349,11 @@ process start and never include line content. Never affects `/healthz` or a reco
 | `pending_bytes` | integer | Bytes on disk beyond the committed cursor. |
 | `dropped_lines` | object | Lines not shipped, by reason: `not_json` (not a JSON object; includes Go standard-library lines and lines that are not valid UTF-8), `not_allowlisted` (JSON, but not a recording, HTTP audit or `Authenticated connection` line, in either the logger-keyed or the category-keyed shape), `too_long` (over 16 MiB; dropped whole, never in part), `spool_failed` (a kept line lost to a failed spool write or flush) and `postgres_disabled` (a PostgreSQL audit `pg.*` line withheld because PostgreSQL shipping is off: dropped before the spool, or, for a `pg.*` line already spooled, withheld at ship time). All five keys are always present. |
 | `wire_format` | string | `legacy` or `gateway`: the `recording.wire_format` read at startup. See [recording wire format](recording-wire-format.md#wire-format-modes). |
-| `enrich_failed` | integer | Kept web-app `Authenticated connection` lines shipped without the `gwops` object because adding it raised. |
-| `shim_failed` | integer | Category-keyed lines shipped without the `legacy` `logger` and `message` members because adding them raised. Shipped, not dropped. Always `0` in `gateway` mode. |
-| `unspliced` | integer | Category-keyed lines shipped without the `legacy` members because their `version` is not `"1"`. Shipped, not dropped. Always `0` in `gateway` mode. |
+| `enrich_failed` | integer | `Authenticated connection` lines shipped without the `gwops` object: adding it raised, the line has no string resource type, or a web-app line has no string resource address. The type and address are read from the nested `resource` object when the line has one, else from `resource_type` and `resource_address`. Shipped, not dropped. Counted in both wire-format modes. |
+| `shim_failed` | integer | Lines shipped unchanged because the `legacy` splice raised. Shipped, not dropped. Always `0` in `gateway` mode. |
+| `unspliced` | integer | Lines shipped without some or all of the members `legacy` mode adds: a `version` other than `"1"` (the line ships as written), an `http.*` line whose `http` object is missing or lacks a string `id`, `method` or `path` (ships as written), a recording line with a malformed `http` object (gets `logger` and `message` only), a connection line whose `resource` object lacks a string `type` or `address`, or a line the members would push past 16 MiB (ships without headers, or as written). Shipped, not dropped. Always `0` in `gateway` mode. |
+| `unjoined` | integer | `legacy`-mode `http.response` lines shipped without `request` because no `http.request` was held: the request was evicted (for example on a long watch), its headers were over 64 KiB, or its line was never seen. Always `0` in `gateway` mode. |
+| `legacy_merged` | integer | `http.request` and `http.disconnect` lines that `legacy` mode does not ship: the request's headers go into its `http.response` line, and a disconnect adds nothing a receiver of that shape reads. Not a drop and not a fault; it moves with every request. Always `0` in `gateway` mode. |
 | `enrichment` | object | State of the web-app index that feeds the `gwops` object: `active` (boolean, `true` once a tenant listing has been applied; before that the lines get `"match": "none"`), `last_update_at` (string \| null, when the index was last rebuilt from a listing) and `apps` (integer, web apps bound to this gateway that the index holds). A pass that does not list the tenant keeps the previous index, so `last_update_at` stops advancing. |
 | `last_success_at` | string \| null | Time of the last acknowledged POST; `null` when none yet or when `shipping` is `false`. |
 
@@ -366,13 +368,17 @@ process start and never include line content. Never affects `/healthz` or a reco
   "enrich_failed": 0,
   "shim_failed": 0,
   "unspliced": 0,
+  "unjoined": 0,
+  "legacy_merged": 1840,
   "enrichment": {"active": true, "last_update_at": "2026-10-08T18:56:40+00:00", "apps": 2},
   "last_success_at": "2026-10-08T18:56:49+00:00"
 }
 ```
 
 Every 300 s, if a count changed, gwops also logs `shipper.lines_dropped` with the counts,
-`enrich_failed`, `shim_failed` and `unspliced`, and logs it once more at shutdown.
+`enrich_failed`, `shim_failed`, `unspliced`, `unjoined` and `legacy_merged`, and logs it once more
+at shutdown. A change in `legacy_merged` alone does not trigger the log, because it moves with
+every request.
 
 #### `certs.public[].acme`
 

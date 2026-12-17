@@ -12,6 +12,7 @@ from gwops.reconciler.core import RemoteWebApp
 from gwops.shipper.counters import FailureLog
 from gwops.shipper.enrich import WebAppIndex
 
+_ABSENT: Any = object()
 GW = "R2F0ZXdheToxMjk0"
 ADDRESS = "verifier-a.example.test"
 
@@ -119,18 +120,22 @@ class TestMatch:
         index = _index([_app(address=ADDRESS.upper())])
         assert _gwops(index)["match"] == "none"
 
-    @pytest.mark.parametrize("address", [None, 443, ["a"], {"a": 1}])
-    def test_a_non_string_address_is_none(self, address: object) -> None:
+    @pytest.mark.parametrize("address", [None, 443, ["a"], {"a": 1}, _ABSENT])
+    def test_a_web_app_line_without_a_string_address_is_unchanged_and_counted_failed(
+        self, address: object
+    ) -> None:
         obj = json.loads(_AUTH_LINE)
-        obj["resource_address"] = address
-        out = _index([_app()]).enrich(_AUTH_LINE, obj)
-        assert json.loads(out)["gwops"]["match"] == "none"
-
-    def test_a_missing_address_is_none(self) -> None:
-        obj = json.loads(_AUTH_LINE)
-        del obj["resource_address"]
-        out = _index([_app()]).enrich(_AUTH_LINE, obj)
-        assert json.loads(out)["gwops"]["match"] == "none"
+        if address is _ABSENT:
+            del obj["resource_address"]
+        else:
+            obj["resource_address"] = address
+        failed: list[int] = []
+        index = WebAppIndex(on_enrich_failed=lambda: failed.append(1))
+        index.update([_app()], GW)
+        with structlog.testing.capture_logs() as logs:
+            assert index.enrich(_AUTH_LINE, obj) == _AUTH_LINE
+        assert failed == [1]
+        assert [e["event"] for e in logs] == ["enrich.failed"]
 
 
 class TestGatewayId:
@@ -191,11 +196,16 @@ class TestUntouchedLines:
         line = _AUTH_LINE[:-1] + b',"gwops":{"schema":9}}'
         assert _run(_index([_app()]), line) == line
 
-    @pytest.mark.parametrize("resource_type", ["SSH", "KUBERNETES", None])
-    def test_a_non_web_app_connection_is_unchanged(self, resource_type: str | None) -> None:
+    @pytest.mark.parametrize("resource_type", ["SSH", "KUBERNETES", "POSTGRES"])
+    def test_a_non_web_app_connection_is_unchanged_and_not_counted(
+        self, resource_type: str
+    ) -> None:
         obj = json.loads(_AUTH_LINE)
         obj["resource_type"] = resource_type
-        assert _index([_app()]).enrich(_AUTH_LINE, obj) == _AUTH_LINE
+        failed: list[int] = []
+        index = WebAppIndex(on_enrich_failed=lambda: failed.append(1))
+        assert index.enrich(_AUTH_LINE, obj) == _AUTH_LINE
+        assert failed == []
 
     @pytest.mark.parametrize(
         "change",
@@ -218,6 +228,102 @@ class TestUntouchedLines:
 
     def test_an_odd_object_never_raises(self) -> None:
         assert _index([_app()]).enrich(b"{}", {}) == b"{}"
+
+
+_NESTED_AUTH_LINE = (
+    b'{"levelname":"info","ts":"2026-12-09T10:00:01.000Z","logger":"system",'
+    b'"caller":"frontend/conn.go:226","message":"Authenticated connection",'
+    b'"version":"2.2.0-dev","conn_id":"8026911c",'
+    b'"resource":{"id":"UmVzb3VyY2U6cGxhY2Vob2xkZXItcmVzb3VyY2UtaWQ=","type":"WEB_APP",'
+    b'"address":"verifier-a.example.test"}}'
+)
+
+
+class TestNestedResource:
+    """The resource type and address come from a nested `resource` object when there is one."""
+
+    def test_nested_and_top_level_fields_give_the_same_gwops_object(self) -> None:
+        index = _index([_app()])
+        assert _gwops(index, _NESTED_AUTH_LINE) == _gwops(index, _AUTH_LINE)
+        assert _gwops(index, _NESTED_AUTH_LINE)["match"] == "exact"
+
+    def test_a_nested_line_keeps_its_bytes_and_gains_only_the_gwops_member(self) -> None:
+        out = _run(_index([_app()]), _NESTED_AUTH_LINE)
+        assert out.startswith(_NESTED_AUTH_LINE[:-1])
+        assert out[len(_NESTED_AUTH_LINE) - 1 :].startswith(b',"gwops":{')
+        parsed = json.loads(out)
+        assert {k: v for k, v in parsed.items() if k != "gwops"} == json.loads(_NESTED_AUTH_LINE)
+
+    def test_a_nested_address_with_no_app_is_none(self) -> None:
+        assert _gwops(_index([_app(address="other.example.test")]), _NESTED_AUTH_LINE) == {
+            "schema": 1,
+            "gateway_id": GW,
+            "match": "none",
+        }
+
+    @pytest.mark.parametrize("kind", ["SSH", "KUBERNETES", "POSTGRES"])
+    def test_a_nested_non_web_app_connection_is_unchanged_and_not_counted(
+        self, kind: str
+    ) -> None:
+        obj = json.loads(_NESTED_AUTH_LINE)
+        obj["resource"]["type"] = kind
+        failed: list[int] = []
+        index = WebAppIndex(on_enrich_failed=lambda: failed.append(1))
+        assert index.enrich(_NESTED_AUTH_LINE, obj) == _NESTED_AUTH_LINE
+        assert failed == []
+
+    @pytest.mark.parametrize("kind", [None, 5, ["WEB_APP"], _ABSENT])
+    def test_a_connection_line_without_a_string_type_is_unchanged_and_counted_failed(
+        self, kind: object
+    ) -> None:
+        obj = json.loads(_NESTED_AUTH_LINE)
+        if kind is _ABSENT:
+            del obj["resource"]["type"]
+        else:
+            obj["resource"]["type"] = kind
+        failed: list[int] = []
+        index = WebAppIndex(on_enrich_failed=lambda: failed.append(1))
+        assert index.enrich(_NESTED_AUTH_LINE, obj) == _NESTED_AUTH_LINE
+        assert failed == [1]
+
+    @pytest.mark.parametrize("resource", ["WEB_APP", ["WEB_APP"], None, 7, True])
+    def test_a_resource_that_is_not_an_object_falls_back_to_the_top_level_fields(
+        self, resource: object
+    ) -> None:
+        obj = {**json.loads(_AUTH_LINE), "resource": resource}
+        out = _index([_app()]).enrich(_AUTH_LINE, obj)
+        assert json.loads(out)["gwops"]["match"] == "exact"
+
+    def test_a_resource_that_is_not_an_object_with_no_top_level_fields_counts_failed(self) -> None:
+        obj = {k: v for k, v in json.loads(_AUTH_LINE).items() if not k.startswith("resource_")}
+        obj["resource"] = "WEB_APP"
+        failed: list[int] = []
+        index = WebAppIndex(on_enrich_failed=lambda: failed.append(1))
+        assert index.enrich(_AUTH_LINE, obj) == _AUTH_LINE
+        assert failed == [1]
+
+    def test_a_nested_object_without_a_type_is_unchanged_whatever_the_top_level_says(self) -> None:
+        obj = {**json.loads(_AUTH_LINE), "resource": {"address": ADDRESS}}
+        failed: list[int] = []
+        index = WebAppIndex(on_enrich_failed=lambda: failed.append(1))
+        assert index.enrich(_AUTH_LINE, obj) == _AUTH_LINE
+        assert failed == [1]
+
+    def test_a_nested_object_wins_over_the_top_level_fields(self) -> None:
+        obj = {
+            **json.loads(_AUTH_LINE),
+            "resource": {"type": "WEB_APP", "address": "other.example.test"},
+        }
+        gwops = json.loads(_index([_app()]).enrich(_AUTH_LINE, obj))["gwops"]
+        assert gwops["match"] == "none"
+
+    def test_a_nested_web_app_line_with_a_non_string_address_counts_failed(self) -> None:
+        obj = json.loads(_NESTED_AUTH_LINE)
+        obj["resource"]["address"] = ["x"]
+        failed: list[int] = []
+        index = WebAppIndex(on_enrich_failed=lambda: failed.append(1))
+        assert index.enrich(_NESTED_AUTH_LINE, obj) == _NESTED_AUTH_LINE
+        assert failed == [1]
 
 
 class TestEnrichFailure:

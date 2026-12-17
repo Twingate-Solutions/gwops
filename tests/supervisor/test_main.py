@@ -69,9 +69,28 @@ recording:
   ship_postgres: true
 """
 
-_CATEGORY_AUDIT = (
-    b'{"ts":"2026-12-09T10:00:12.000Z","category":"audit","event":"API request completed",'
-    b'"version":"1","conn_id":"c1","method":"GET"}'
+_HTTP_REQUEST = (
+    b'{"ts":"2026-12-09T10:00:11.900Z","category":"audit","event":"http.request","version":"1",'
+    b'"conn_id":"c1","http":{"id":"req-1","method":"GET","proto":"HTTP/1.1","path":"/api/items",'
+    b'"query":"limit=2","headers":{"User-Agent":["placeholder-agent/1.0"]}}}'
+)
+_HTTP_RESPONSE = (
+    b'{"ts":"2026-12-09T10:00:12.000Z","category":"audit","event":"http.response","version":"1",'
+    b'"conn_id":"c1","http":{"id":"req-1","method":"GET","proto":"HTTP/1.1","path":"/api/items",'
+    b'"query":"limit=2","duration_ms":100,"status_code":200,'
+    b'"headers":{"Content-Type":["application/json"]}}}'
+)
+_HTTP_RESPONSE_JOINED = (
+    _HTTP_RESPONSE[:-1]
+    + b',"logger":"audit","message":"API request completed","request_id":"req-1",'
+    b'"requested_at":"2026-12-09T10:00:11.900Z","method":"GET","proto":"HTTP/1.1",'
+    b'"url":"/api/items?limit=2","request":{"headers":{"User-Agent":["placeholder-agent/1.0"]}},'
+    b'"response":{"status_code":200,"headers":{"Content-Type":["application/json"]}}}'
+)
+_HTTP_DISCONNECT = (
+    b'{"ts":"2026-12-09T10:00:13.000Z","category":"audit","event":"http.disconnect","version":"1",'
+    b'"conn_id":"c1","error":"internal_error","http":{"id":"req-1","method":"GET",'
+    b'"proto":"HTTP/1.1","path":"/api/items","query":"limit=2","duration_ms":1100}}'
 )
 _CATEGORY_FINAL_RECORDING = (
     b'{"ts":"2026-12-09T10:00:05.000Z","category":"session_recording","version":"1",'
@@ -101,6 +120,12 @@ _KEPT_LINES = [
     b'{"logger":"audit","message":"API request failed","status":502}',
     b'{"logger":"system","message":"Authenticated connection","resource_type":"SSH"}',
 ]
+
+_NESTED_WEB_APP_AUTH = (
+    b'{"logger":"system","message":"Authenticated connection","conn_id":"c1",'
+    b'"resource":{"id":"r1","type":"WEB_APP","address":"wiki.corp.internal"}}'
+)
+_GWOPS_NONE = b',"gwops":{"schema":1,"gateway_id":"g-1","match":"none"}}'
 
 _WEB_APP_AUTH = (
     b'{"logger":"system","message":"Authenticated connection","resource_type":"WEB_APP",'
@@ -475,12 +500,14 @@ class TestRecordingWiring:
         assert spool.pending_lines == 0
         assert result.drops.snapshot() == expected_drops(not_json=3, not_allowlisted=2, too_long=1)
 
-    async def test_legacy_mode_splices_category_keyed_lines_before_the_spool(
+    async def test_legacy_mode_rewrites_category_keyed_lines_before_the_spool(
         self, fake_gateway: Callable[..., Path], tmp_path: Path
     ) -> None:
         result, spool = await _recording_bootstrap(fake_gateway, tmp_path)
         for line in (
-            _CATEGORY_AUDIT,
+            _HTTP_REQUEST,
+            _HTTP_RESPONSE,
+            _HTTP_DISCONNECT,
             _CATEGORY_FINAL_RECORDING,
             _CATEGORY_PG_QUERY,
             _CATEGORY_SSH_AUDIT,
@@ -490,13 +517,39 @@ class TestRecordingWiring:
         batch, _ = spool.read_batch()
         # What is spooled is what ships: the splice has already run, original bytes kept.
         assert [b.encode() for b in batch] == [
-            _CATEGORY_AUDIT[:-1] + b',"logger":"audit","message":"API request completed"}',
+            _HTTP_RESPONSE_JOINED,
             _CATEGORY_FINAL_RECORDING[:-1]
             + b',"logger":"session_recording","message":"session finished"}',
             _SSH_RECORDING,  # logger-keyed: untouched
         ]
         assert result.drops.snapshot() == expected_drops(postgres_disabled=1, not_allowlisted=1)
-        assert result.drops.shim_failed == 0
+        assert result.drops.legacy_merged == 2
+        drops = result.drops
+        assert (drops.shim_failed, drops.unspliced, drops.unjoined) == (0, 0, 0)
+
+    async def test_a_merged_http_line_is_counted_and_not_spooled(
+        self, fake_gateway: Callable[..., Path], tmp_path: Path
+    ) -> None:
+        result, spool = await _recording_bootstrap(fake_gateway, tmp_path)
+        result.process._on_stderr_line(_HTTP_REQUEST)
+        assert spool.pending_lines == 0
+        assert result.drops.snapshot() == expected_drops()
+        assert result.drops.legacy_merged == 1
+        result.process._on_stderr_line(_HTTP_DISCONNECT)
+        assert spool.pending_lines == 0
+        assert result.drops.snapshot() == expected_drops()
+        assert result.drops.legacy_merged == 2
+
+    async def test_a_response_without_its_request_is_spooled_and_counted_unjoined(
+        self, fake_gateway: Callable[..., Path], tmp_path: Path
+    ) -> None:
+        result, spool = await _recording_bootstrap(fake_gateway, tmp_path)
+        result.process._on_stderr_line(_HTTP_RESPONSE)
+        [line] = spool.read_batch()[0]
+        assert "request" not in json.loads(line)
+        assert json.loads(line)["message"] == "API request completed"
+        assert result.drops.unjoined == 1
+        assert result.drops.snapshot() == expected_drops()
 
     async def test_gateway_mode_spools_category_keyed_lines_as_emitted_with_postgres(
         self, fake_gateway: Callable[..., Path], tmp_path: Path
@@ -505,7 +558,9 @@ class TestRecordingWiring:
             fake_gateway, tmp_path, recording_section=_GATEWAY_RECORDING_SECTION
         )
         lines = [
-            _CATEGORY_AUDIT,
+            _HTTP_REQUEST,
+            _HTTP_RESPONSE,
+            _HTTP_DISCONNECT,
             _CATEGORY_FINAL_RECORDING,
             _CATEGORY_PG_QUERY,
             _CATEGORY_SSH_AUDIT,
@@ -515,12 +570,45 @@ class TestRecordingWiring:
             result.process._on_stderr_line(line)
         batch, _ = spool.read_batch()
         assert [b.encode() for b in batch] == [
-            _CATEGORY_AUDIT,
+            _HTTP_REQUEST,
+            _HTTP_RESPONSE,
+            _HTTP_DISCONNECT,
             _CATEGORY_FINAL_RECORDING,
             _CATEGORY_PG_QUERY,
             _SSH_RECORDING,
         ]
         assert result.drops.snapshot() == expected_drops(not_allowlisted=1)
+        assert result.drops.unjoined == 0
+
+    async def test_legacy_mode_adds_the_resource_members_before_enrichment_appends_gwops(
+        self, fake_gateway: Callable[..., Path], tmp_path: Path
+    ) -> None:
+        result, spool = await _recording_bootstrap(fake_gateway, tmp_path)
+        result.process._on_stderr_line(_NESTED_WEB_APP_AUTH)
+        [line] = spool.read_batch()[0]
+        assert line.encode() == (
+            _NESTED_WEB_APP_AUTH[:-1]
+            + b',"resource_type":"WEB_APP","resource_address":"wiki.corp.internal"'
+            + _GWOPS_NONE
+        )
+
+    async def test_gateway_mode_enriches_a_nested_web_app_line_without_adding_members(
+        self, fake_gateway: Callable[..., Path], tmp_path: Path
+    ) -> None:
+        result, spool = await _recording_bootstrap(
+            fake_gateway, tmp_path, recording_section=_GATEWAY_RECORDING_SECTION
+        )
+        result.process._on_stderr_line(_NESTED_WEB_APP_AUTH)
+        [line] = spool.read_batch()[0]
+        assert line.encode() == _NESTED_WEB_APP_AUTH[:-1] + _GWOPS_NONE
+
+    async def test_a_2_0_0_web_app_line_gains_only_gwops_in_legacy_mode(
+        self, fake_gateway: Callable[..., Path], tmp_path: Path
+    ) -> None:
+        result, spool = await _recording_bootstrap(fake_gateway, tmp_path)
+        result.process._on_stderr_line(_WEB_APP_AUTH)
+        [line] = spool.read_batch()[0]
+        assert line.encode() == _WEB_APP_AUTH[:-1] + _GWOPS_NONE
 
     async def test_web_app_lines_are_enriched_when_delivery_is_configured(
         self, fake_gateway: Callable[..., Path], tmp_path: Path
@@ -740,6 +828,8 @@ class TestDropLog:
                 "enrich_failed": 0,
                 "shim_failed": 0,
                 "unspliced": 0,
+                "unjoined": 0,
+                "legacy_merged": 0,
             }
         ]
 
@@ -770,6 +860,19 @@ class TestDropLog:
         drops.count_unspliced()
         [entry] = await self._run_for(drops, 0.15)
         assert entry["unspliced"] == 1
+
+    async def test_merged_and_unjoined_lines_are_in_the_log(self) -> None:
+        drops = DropCounters()
+        for _ in range(3):
+            drops.count_legacy_merged()
+        drops.count_unjoined()
+        [entry] = await self._run_for(drops, 0.15)
+        assert (entry["legacy_merged"], entry["unjoined"]) == (3, 1)
+
+    async def test_merged_lines_alone_never_cause_a_log(self) -> None:
+        drops = DropCounters()
+        drops.count_legacy_merged()
+        assert await self._run_for(drops, 0.15) == []
 
     async def test_a_failing_pass_is_logged_and_the_loop_keeps_going(
         self, monkeypatch: pytest.MonkeyPatch
@@ -1204,7 +1307,7 @@ class TestPostgresWithheld:
         [
             {"logger": "audit", "message": "API request completed", "version": "1"},
             {"logger": "system", "message": "Authenticated connection", "version": "1"},
-            {"category": "audit", "event": "API request completed", "version": "1"},
+            {"category": "audit", "event": "http.response", "version": "1"},
         ],
     )
     def test_logger_keyed_and_other_audit_lines_are_not_withheld(self, obj: dict[str, Any]) -> None:

@@ -60,6 +60,7 @@ DROPPED = [
     ),
     pytest.param({"logger": "audit"}, id="audit-no-message"),
     pytest.param({"logger": "audit", "message": ["API request failed"]}, id="list-message"),
+    pytest.param({"logger": "audit", "message": "http.response"}, id="logger-keyed-http-event"),
     pytest.param(
         {"logger": "audit", "message": "API request completed", "asciicast": 1},
         id="asciicast-int-with-api-message",
@@ -261,15 +262,15 @@ CATEGORY_KEPT = [
     ),
     pytest.param({"category": "session_recording", "asciicast": "x"}, id="recording-final-absent"),
     pytest.param({"category": "session_recording", "asciicast": ""}, id="recording-empty-string"),
+    pytest.param({"category": "audit", "event": "http.request", "version": "1"}, id="http-request"),
     pytest.param(
-        {"category": "audit", "event": "API request completed", "version": "1"},
-        id="api-completed",
+        {"category": "audit", "event": "http.response", "version": "1"}, id="http-response"
     ),
     pytest.param(
-        {"category": "audit", "event": "API request failed", "version": "1"}, id="api-failed"
+        {"category": "audit", "event": "http.disconnect", "version": "1"}, id="http-disconnect"
     ),
     pytest.param(
-        {"category": "audit", "event": "API request completed", "version": "9"},
+        {"category": "audit", "event": "http.response", "version": "9"},
         id="version-is-not-consulted",
     ),
 ]
@@ -286,21 +287,32 @@ CATEGORY_DROPPED = [
         {"category": "session_recording", "asciicast": None}, id="recording-null-asciicast"
     ),
     pytest.param(
-        {"category": "audit", "event": "API request completed", "asciicast": "x"},
-        id="audit-with-asciicast",
+        {"category": "audit", "event": "http.response", "asciicast": "x"},
+        id="http-event-with-asciicast",
     ),
+    pytest.param({"category": "audit", "event": "http.cancel"}, id="unlisted-http-event"),
+    pytest.param({"category": "audit", "event": "http."}, id="bare-http-prefix"),
+    pytest.param(
+        {"category": "audit", "event": "API request completed", "version": "1"},
+        id="removed-completed-event",
+    ),
+    pytest.param(
+        {"category": "audit", "event": "API request failed", "version": "1"},
+        id="removed-failed-event",
+    ),
+    pytest.param({"category": "audit", "event": "ssh.connect"}, id="ssh-dotted-event"),
     pytest.param({"category": "audit", "event": "pg.vacuum"}, id="unlisted-pg-event"),
     pytest.param({"category": "audit", "event": "pg."}, id="bare-pg-prefix"),
     pytest.param({"category": "audit"}, id="audit-no-event"),
-    pytest.param({"category": "other", "event": "API request completed"}, id="unknown-category"),
-    pytest.param({"event": "API request completed"}, id="no-category"),
-    pytest.param({"category": ["audit"], "event": "API request completed"}, id="list-category"),
+    pytest.param({"category": "other", "event": "http.response"}, id="unknown-category"),
+    pytest.param({"event": "http.response"}, id="no-category"),
+    pytest.param({"category": ["audit"], "event": "http.response"}, id="list-category"),
     pytest.param({"category": {"a": 1}, "event": "pg.query"}, id="object-category"),
-    pytest.param({"category": "audit", "event": ["API request completed"]}, id="list-event"),
+    pytest.param({"category": "audit", "event": ["http.response"]}, id="list-event"),
     pytest.param({"category": "audit", "event": {"a": 1}}, id="object-event"),
     pytest.param({"category": "audit", "event": 5}, id="int-event"),
     pytest.param({"category": "audit", "event": None}, id="null-event"),
-    pytest.param({"category": 1, "event": "API request completed"}, id="int-category"),
+    pytest.param({"category": 1, "event": "http.response"}, id="int-category"),
 ]
 
 # A line with `logger` follows the logger-keyed rules whatever `category` and `event` say.
@@ -314,7 +326,7 @@ LOGGER_WINS_DROPPED = [
             "logger": "audit",
             "message": "Channel opened",
             "category": "audit",
-            "event": "API request completed",
+            "event": "http.response",
         },
         id="ssh-audit-logger-with-api-event",
     ),

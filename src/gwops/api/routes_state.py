@@ -626,12 +626,13 @@ def _shipper_status(deps: GwopsDeps) -> dict[str, Any]:
 
     The spool/shipper pair built at bootstrap, with live lag counters; ``shipping`` is
     False when ``GWOPS_RECORDING_TOKEN`` was missing (lines spool locally); ``dropped_lines``
-    counts lines the filter did not spool, by reason; ``enrich_failed`` counts lines shipped
-    unchanged because enrichment failed; ``shim_failed`` counts lines shipped unchanged because
-    the legacy wire-format splice failed; ``unspliced`` counts lines shipped without the splice
-    because their wire-format version is unsupported (shipped, not dropped); ``wire_format``
-    is the mode read at startup;
-    ``enrichment`` reports the web-app index's freshness.
+    counts lines not spooled, by reason; ``enrich_failed`` counts lines shipped unchanged
+    because enrichment failed; ``shim_failed`` counts lines shipped unchanged because the legacy
+    wire-format splice failed; ``unspliced`` counts lines shipped without some or all of the
+    members legacy mode adds; ``unjoined`` counts legacy-mode HTTP responses shipped without
+    their request's headers; ``legacy_merged`` counts the ``http.request`` and
+    ``http.disconnect`` lines legacy mode does not ship; ``wire_format`` is the mode read at
+    startup; ``enrichment`` reports the web-app index's freshness.
     ``disabled`` when recording is off.
     """
     if deps.spool is None:
@@ -646,6 +647,8 @@ def _shipper_status(deps: GwopsDeps) -> dict[str, Any]:
         "enrich_failed": deps.drops.enrich_failed,
         "shim_failed": deps.drops.shim_failed,
         "unspliced": deps.drops.unspliced,
+        "unjoined": deps.drops.unjoined,
+        "legacy_merged": deps.drops.legacy_merged,
         "enrichment": _enrichment_status(deps),
         "last_success_at": (
             _iso(deps.shipper.lag.last_success_at) if deps.shipper is not None else None

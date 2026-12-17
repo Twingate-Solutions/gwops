@@ -236,18 +236,39 @@ restart (`docker compose restart gateway`); after changing `.env` or `compose.ya
 
 | Line | Reaches the SIEM | Source |
 | --- | --- | --- |
-| Interactive SSH shell sessions | Yes, as recording lines (`logger` `session_recording`) | SSH |
+| Interactive SSH shell sessions | Yes, as recording lines (`logger` `session_recording`, or `category` `session_recording`) | SSH |
 | Interactive `kubectl exec` / `attach` with a TTY | Yes, as recording lines | Kubernetes |
-| Kubernetes API calls and web-app requests | Yes, as HTTP audit lines (`logger` `audit`, `API request completed` or `API request failed`) | Kubernetes, web apps |
+| Kubernetes API calls and web-app requests | Yes, as HTTP audit lines: `logger` `audit` with `API request completed` or `API request failed`, or, in `gateway` mode with a gateway that writes them, the `http.request`, `http.response` and `http.disconnect` events | Kubernetes, web apps |
 | Connection starts | Yes, `Authenticated connection` lines; web-app ones carry a `gwops` object naming the app | All |
 | SSH `exec` and `subsystem` requests (`ssh host cmd`, `scp`, `sftp`) | No recording is made | SSH |
-| SSH audit events (`SSH connection established`, `SSH connection closed`) | No, dropped as `not_allowlisted` | SSH |
+| SSH audit events (`SSH connection established`, `SSH connection closed`, `ssh.*`) | No, dropped as `not_allowlisted` | SSH |
 | The gateway's operational log | No; it reaches `docker logs` as `gateway.system` events | All |
 
 `docker logs` is not an audit channel. It carries gwops' own events and the gateway's operational
 (`system`) lines, never its audit lines or session recordings. The recording pipeline is the only
 way gateway audit and recording data leaves the container. Field-level shapes are in the
 [recording wire format](../reference/recording-wire-format.md).
+
+#### Selecting lines in the SIEM
+
+With the default `recording.wire_format: legacy`, every kept line carries `logger`, so select on
+`logger` as in [End to end](#end-to-end). With `wire_format: gateway`, a category-keyed line has no
+`logger`. Select on `category` and `event` as well:
+
+| Data | Select | Notes |
+| --- | --- | --- |
+| SSH and Kubernetes recordings | `logger` `session_recording`, or `category` `session_recording` | Both have a string `asciicast`. |
+| HTTP audit, logger-keyed | `logger` `audit` and `message` `API request completed` or `API request failed` | One line per request. |
+| HTTP audit, category-keyed | `category` `audit` and `event` `http.request`, `http.response` or `http.disconnect` | Up to three lines per request. Request headers are on `http.request` and the status code on `http.response`; join them on `http.id`. |
+| Connection starts | `logger` `system` and `message` `Authenticated connection` | Always logger-keyed. A gateway that writes the nested form puts the resource in `resource` (`type`, `address`) and has no `user`. |
+| PostgreSQL audit | `category` `audit` and `event` starting `pg.` | Only with `wire_format: gateway` and `ship_postgres: true`. |
+
+No gateway release writes the category-keyed lines yet; the pinned `2.0.0` writes logger-keyed
+lines, which both modes ship unchanged.
+
+> **Security:** `pg.*` lines carry SQL text, bind parameters and function arguments unredacted,
+> including role passwords. If you ship PostgreSQL audit, restrict its index to the people who may
+> read database credentials and keep its retention no longer than for the database itself.
 
 ### Sizing and back-pressure
 
@@ -263,13 +284,14 @@ way gateway audit and recording data leaves the container. Field-level shapes ar
 - **Memory**: a maximum-size line can take about 200 MiB of memory while it is parsed. If you set a
   memory limit on the container, leave room for that.
 - **Duplicates**: delivery is at least once. Deduplicate in the SIEM, on a hash of the line or on
-  the gateway's identifiers (`conn_id`, `request_id`, `asciicast_sequence_num`); see
-  [Deduplication](../reference/recording-wire-format.md).
+  the gateway's identifiers (`conn_id`, `request_id` or, on category-keyed lines, `http.id` with
+  `event`, and `asciicast_sequence_num`); see
+  [Deduplication](../reference/recording-wire-format.md#deduplication).
 
 ### Protecting the data
 
-> **Security:** shipped lines are not redacted. They carry terminal output, full URLs with query
-> strings, request and response header values (`Authorization`, `Cookie`, `Set-Cookie`,
+> **Security:** shipped lines are not redacted. They carry terminal output, request paths and
+> query strings, request and response header values (`Authorization`, `Cookie`, `Set-Cookie`,
 > `X-Api-Key`), and user ids, user names and groups. Treat the SIEM index, the receiver and the
 > spool on `/data` as holding those credentials.
 

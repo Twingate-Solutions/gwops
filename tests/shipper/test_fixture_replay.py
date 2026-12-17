@@ -6,6 +6,7 @@ import json
 import re
 from collections import Counter
 from collections.abc import Callable
+from dataclasses import replace
 from pathlib import Path
 from typing import Any
 
@@ -252,28 +253,50 @@ def _shape(line: bytes) -> tuple[str, str]:
     return (obj.get("category") or obj["logger"], obj.get("event") or obj.get("message", ""))
 
 
-# Hand-checked against the fixture: 20 lines = 3 logger-keyed `system` (2 `Authenticated
-# connection`, 1 `Starting SSH proxy`) + 1 SSH audit event + 5 recording (3 SSH, 2 Kubernetes)
-# + 2 HTTP audit + 9 `pg.*` (the last, a failed `pg.connect`, has a top-level `error`).
-CATEGORY_LINES = 20
+def _parse_without_duplicates(line: bytes) -> dict[str, Any]:
+    def reject(pairs: list[tuple[str, Any]]) -> dict[str, Any]:
+        keys = [key for key, _ in pairs]
+        assert len(keys) == len(set(keys)), f"duplicate keys in {keys}"
+        return dict(pairs)
+
+    parsed = json.loads(line, object_pairs_hook=reject)
+    assert isinstance(parsed, dict)
+    return parsed
+
+
+# Hand-checked against the fixture: 27 lines = 4 logger-keyed `system` (3 `Authenticated
+# connection`, 1 `Starting SSH proxy`) + 2 `ssh.*` audit events + 5 recording (3 SSH, 2 Kubernetes)
+# + 7 HTTP events (3 requests, 3 responses, 1 disconnect) + 9 `pg.*` (the last, a failed
+# `pg.connect`, has a top-level `error`).
+CATEGORY_LINES = 27
 CATEGORY_PG = 9
-CATEGORY_NOT_ALLOWLISTED = 2  # `Starting SSH proxy` and the SSH audit event
-CATEGORY_KEPT_NON_PG = 9
+CATEGORY_NOT_ALLOWLISTED = 3  # `Starting SSH proxy` and the two `ssh.*` audit events
+CATEGORY_KEPT_NON_PG = 15
+CATEGORY_MERGED = 4  # in legacy mode: 3 `http.request` lines and the `http.disconnect`
 LEGACY_SPLICED_SHAPES = {
-    ("audit", "API request completed"): 1,
+    ("audit", "API request completed"): 2,
     ("audit", "API request failed"): 1,
     ("session_recording", "session recording"): 3,
     ("session_recording", "session finished"): 2,
 }
+EXEC_PATH = "/api/v1/namespaces/placeholder-ns/pods/placeholder-pod/exec"
+HTTP_KEYS = {"id", "method", "proto", "path", "query"}
+SSH_IDS = {"session_id": "a1b2c3d4", "channel": {"id": "ch-1"}}
+
+
+def _is_web_app_connection(line: bytes) -> bool:
+    return b'"message":"Authenticated connection"' in line and b'"type":"WEB_APP"' in line
 
 
 class TestCategoryKeyedFixture:
     """Hand-built gateway-master line shapes: placeholders only, and the filter's verdicts."""
 
     def test_shape_and_hygiene(self) -> None:
-        text = CATEGORY_FIXTURE.read_text(encoding="utf-8")
+        raw = CATEGORY_FIXTURE.read_bytes()
+        text = raw.decode("utf-8")
         lines = _category_lines()
-        assert CATEGORY_FIXTURE.read_bytes().endswith(b"\n")
+        assert raw.endswith(b"\n")
+        assert b"\r" not in raw
         assert len(lines) == CATEGORY_LINES
         assert "@" not in text
         assert re.search(r"[A-Za-z0-9-]+\.twingate\.com", text) is None
@@ -289,7 +312,19 @@ class TestCategoryKeyedFixture:
                 assert "placeholder" in decoded, decoded
         assert checked >= 2  # the user id and the resource id
 
-    def test_the_recorded_shapes_carry_the_gateway_field_types(self) -> None:
+    def test_credential_header_values_are_placeholders(self) -> None:
+        seen = set()
+        for obj in map(json.loads, _category_lines()):
+            headers = (obj.get("http") or {}).get("headers") or {}
+            for name, values in headers.items():
+                assert isinstance(values, list)
+                assert all(isinstance(v, str) for v in values)
+                if name.lower() in _CREDENTIAL_HEADERS:
+                    seen.add(name.lower())
+                    assert values == ["REDACTED"]
+        assert seen == {"authorization"}
+
+    def test_recording_lines_carry_the_gateway_field_types(self) -> None:
         objs = [json.loads(line) for line in _category_lines()]
         recordings = [o for o in objs if o.get("category") == "session_recording"]
         assert len(recordings) == 5
@@ -297,12 +332,58 @@ class TestCategoryKeyedFixture:
         assert all(isinstance(o["asciicast_sequence_num"], int) for o in recordings)
         assert [o["asciicast_final"] for o in recordings] == [False, False, True, False, True]
         assert all("event" not in o for o in recordings)
+        ssh = [o for o in recordings if "ssh" in o]
+        assert [o["ssh"] for o in ssh] == [SSH_IDS] * 3  # `session_id` and `channel.id` only
+        assert all("http" not in o for o in ssh)
+        kubernetes = [o for o in recordings if "http" in o]
+        assert len(kubernetes) == 2
+        assert all(set(o["http"]) == HTTP_KEYS for o in kubernetes)  # no headers on a recording
+        assert len({o["http"]["id"] for o in kubernetes}) == 1
+
+    def test_http_events_carry_the_gateway_field_types(self) -> None:
+        objs = [json.loads(line) for line in _category_lines()]
+        events = [o for o in objs if o.get("event", "").startswith("http.")]
+        assert [o["event"] for o in events] == [
+            "http.request", "http.response", "http.disconnect",
+            "http.request", "http.response", "http.request", "http.response",
+        ]  # fmt: skip
+        assert all(set(o["http"]) >= HTTP_KEYS for o in events)
+        moved = {"request", "response", "request_id", "requested_at"}
+        assert all(not moved & set(o) for o in events)
+        for o in (o for o in events if o["event"] == "http.request"):
+            assert set(o["http"]) == HTTP_KEYS | {"headers"}
+            assert all(isinstance(v, list) and v for v in o["http"]["headers"].values())
+        responses = [o for o in events if o["event"] == "http.response"]
+        assert [o["http"].get("status_code") for o in responses] == [101, 200, None]
+        assert all(isinstance(o["http"]["duration_ms"], int) for o in responses)
+        failed = responses[-1]
+        assert failed["error"] == "internal_error"
+        assert "headers" not in failed["http"]
+        disconnect = next(o for o in events if o["event"] == "http.disconnect")
+        assert disconnect["error"] == "internal_error"
+        assert "status_code" not in disconnect["http"]
+        exec_ids = {o["http"]["id"] for o in events if o["http"]["path"] == EXEC_PATH}
+        assert len(exec_ids) == 1  # one id across the request, the 101 and the disconnect
+        assert len({o["http"]["id"] for o in events}) == 3
+
+    def test_ssh_audit_events_and_connection_lines_carry_the_gateway_field_types(self) -> None:
+        objs = [json.loads(line) for line in _category_lines()]
+        assert [o["event"] for o in objs if o.get("event", "").startswith("ssh.")] == [
+            "ssh.connect",
+            "ssh.disconnect",
+        ]
+        connections = [o for o in objs if o.get("message") == "Authenticated connection"]
+        assert [o["resource"]["type"] for o in connections] == ["SSH", "KUBERNETES", "WEB_APP"]
+        for o in connections:
+            assert set(o["resource"]) == {"id", "type", "address"}
+            assert isinstance(o["conn_id"], str)
+            assert not {"user", "resource_type", "resource_address"} & set(o)
         category_keyed = [o for o in objs if "category" in o]
         assert {o["version"] for o in category_keyed} == {"1"}
         assert all("logger" not in o and "message" not in o for o in category_keyed)
-        http = [o for o in objs if o.get("event", "").startswith("API request")]
-        assert [o["event"] for o in http] == ["API request completed", "API request failed"]
-        assert all(o["request"]["headers"]["Authorization"] == ["REDACTED"] for o in http)
+
+    def test_postgres_lines_carry_the_gateway_field_types(self) -> None:
+        objs = map(json.loads, _category_lines())
         pg = [o for o in objs if o.get("event", "").startswith("pg.")]
         assert len(pg) == CATEGORY_PG
         failed = [o for o in pg if "postgresql" not in o]
@@ -314,9 +395,10 @@ class TestCategoryKeyedFixture:
         verdicts = [classify(line) for line in lines]
         kept = Counter(_shape(line) for line, v in zip(lines, verdicts, strict=True) if v.keep)
         assert kept == {
-            ("system", "Authenticated connection"): 2,
-            ("audit", "API request completed"): 1,
-            ("audit", "API request failed"): 1,
+            ("system", "Authenticated connection"): 3,
+            ("audit", "http.request"): 3,
+            ("audit", "http.response"): 3,
+            ("audit", "http.disconnect"): 1,
             ("session_recording", ""): 5,
         }
         assert Counter(v.reason for v in verdicts if not v.keep) == {
@@ -337,43 +419,114 @@ class TestCategoryKeyedFixture:
         }  # fmt: skip
 
 
+def _assert_gateway_mode_lines(spooled: list[bytes], kept: list[bytes]) -> None:
+    """Every kept line ships as the gateway wrote it; a web-app connection also gains `gwops`."""
+    assert len(spooled) == len(kept)
+    for got, original in zip(spooled, kept, strict=True):
+        if _is_web_app_connection(original):
+            assert got.startswith(original[:-1])
+            parsed = json.loads(got)
+            assert parsed.pop("gwops")["match"] == "none"
+            assert parsed == json.loads(original)  # nothing added for a legacy receiver
+        else:
+            assert got == original
+
+
 class TestCategoryKeyedReplay:
     """The mixed fixture through the real stderr callback, once per wire format."""
 
-    async def test_legacy_mode_splices_recording_and_http_audit_and_withholds_postgres(
+    async def test_legacy_mode_rewrites_http_recording_and_connection_lines(
         self, fake_gateway: Callable[..., Path], tmp_path: Path
     ) -> None:
         result = await _replay_bootstrap(fake_gateway, tmp_path)
         assert result.spool is not None
+        result.webapp_index.update([replace(_app("app"), address="app.example.test")], GW)
         originals = _category_lines()
         for line in originals:
             result.process._on_stderr_line(line)
 
-        spooled = [s.encode() for s in result.spool.read_batch(max_lines=100)[0]]
         kept = [line for line in originals if classify(line).keep]
-        assert len(spooled) == len(kept) == CATEGORY_KEPT_NON_PG
+        folded_pattern = rb'"event":"http\.(request|disconnect)"'
+        folded = [line for line in kept if re.search(folded_pattern, line)]
+        shipped = [line for line in kept if line not in folded]
+        spooled = [s.encode() for s in result.spool.read_batch(max_lines=100)[0]]
+        assert len(kept) == CATEGORY_KEPT_NON_PG
+        assert len(folded) == CATEGORY_MERGED
+        assert len(spooled) == len(shipped) == CATEGORY_KEPT_NON_PG - CATEGORY_MERGED
         assert result.drops.snapshot() == expected_drops(
-            postgres_disabled=CATEGORY_PG, not_allowlisted=CATEGORY_NOT_ALLOWLISTED
+            postgres_disabled=CATEGORY_PG,
+            not_allowlisted=CATEGORY_NOT_ALLOWLISTED,
         )
-
-        system_pairs = [(g, o) for g, o in zip(spooled, kept, strict=True) if b'"logger"' in o]
-        assert len(system_pairs) == 2
-        assert all(got == original for got, original in system_pairs)  # system: byte-identical
-
-        category_pairs = [(g, o) for g, o in zip(spooled, kept, strict=True) if b'"category"' in o]
-        assert all(got.startswith(original[:-1]) for got, original in category_pairs)
-        assert all(got.endswith(b"}") for got, _ in category_pairs)
-        spliced = [json.loads(got) for got, _ in category_pairs]
-        originals_parsed = [json.loads(original) for _, original in category_pairs]
-        # Every original key keeps its value; only `logger` and `message` are added.
-        assert all(
-            {**o, "logger": s["logger"], "message": s["message"]} == s
-            for s, o in zip(spliced, originals_parsed, strict=True)
-        )
-        assert Counter((s["logger"], s["message"]) for s in spliced) == LEGACY_SPLICED_SHAPES
+        assert result.drops.legacy_merged == CATEGORY_MERGED
+        assert (result.drops.unjoined, result.drops.unspliced) == (0, 0)
+        assert (result.drops.shim_failed, result.drops.enrich_failed) == (0, 0)
         assert b'"postgresql"' not in b"".join(spooled)
 
-    async def test_gateway_mode_with_postgres_spools_every_kept_line_byte_identical(
+        added_by_shape: dict[tuple[str, str], list[dict[str, Any]]] = {}
+        for got, original in zip(spooled, shipped, strict=True):
+            assert got.startswith(original[:-1])  # the gateway's bytes come first
+            assert got.endswith(b"}")
+            parsed, source = _parse_without_duplicates(got), json.loads(original)
+            assert {k: v for k, v in parsed.items() if k in source} == source
+            added = {k: v for k, v in parsed.items() if k not in source}
+            shape = (
+                ("system", source["message"])
+                if "logger" in source
+                else (parsed["logger"], parsed["message"])
+            )
+            added_by_shape.setdefault(shape, []).append(added)
+
+        connections = added_by_shape.pop(("system", "Authenticated connection"))
+        assert [sorted(a) for a in connections] == [
+            ["resource_address", "resource_type"],
+            ["resource_address", "resource_type"],
+            ["gwops", "resource_address", "resource_type"],
+        ]
+        assert [a["resource_type"] for a in connections] == ["SSH", "KUBERNETES", "WEB_APP"]
+        assert connections[2]["resource_address"] == "app.example.test"
+        assert connections[2]["gwops"]["match"] == "exact"
+
+        recording_added = {
+            tuple(sorted(a))
+            for shape, added in added_by_shape.items()
+            if shape[0] == "session_recording"
+            for a in added
+        }
+        assert recording_added == {
+            ("logger", "message"),
+            ("logger", "message", "method", "proto", "request_id", "url"),
+        }
+        kubernetes = [
+            a for a in added_by_shape[("session_recording", "session recording")] if "url" in a
+        ]
+        assert [(a["method"], a["url"]) for a in kubernetes] == [
+            ("POST", f"{EXEC_PATH}?command=sh&stdin=true&tty=true")
+        ]
+
+        completed = added_by_shape[("audit", "API request completed")]
+        failed = added_by_shape[("audit", "API request failed")]
+        assert [a["url"] for a in completed] == [
+            f"{EXEC_PATH}?command=sh&stdin=true&tty=true",
+            "/api/items?limit=2",
+        ]
+        assert [a["response"]["status_code"] for a in completed] == [101, 200]
+        assert completed[0]["request"]["headers"]["Kubectl-Command"] == ["kubectl exec"]
+        assert completed[0]["requested_at"] == "2026-12-09T10:00:07.000Z"
+        assert completed[1]["request"]["headers"]["User-Agent"] == ["placeholder-agent/1.0"]
+        [failure] = failed
+        assert failure["response"] == {"status_code": 0}
+        assert failure["requested_at"] == "2026-12-09T10:00:12.900Z"
+        assert failure["request"]["headers"]["Accept"] == ["application/json"]
+        response_members = {
+            "logger", "message", "request_id", "requested_at", "method", "proto", "url",
+            "request", "response",
+        }  # fmt: skip
+        assert all(set(a) == response_members for a in (*completed, *failed))
+        assert {shape: len(added) for shape, added in added_by_shape.items()} == (
+            LEGACY_SPLICED_SHAPES
+        )
+
+    async def test_gateway_mode_with_postgres_ships_every_kept_line_unrewritten(
         self, fake_gateway: Callable[..., Path], tmp_path: Path
     ) -> None:
         result = await _replay_bootstrap(
@@ -385,12 +538,14 @@ class TestCategoryKeyedReplay:
             result.process._on_stderr_line(line)
 
         spooled = [s.encode() for s in result.spool.read_batch(max_lines=100)[0]]
-        assert spooled == [line for line in originals if classify(line, postgres=True).keep]
+        kept = [line for line in originals if classify(line, postgres=True).keep]
+        _assert_gateway_mode_lines(spooled, kept)
         assert len(spooled) == CATEGORY_KEPT_NON_PG + CATEGORY_PG
         assert sum(b'"event":"pg.' in line for line in spooled) == CATEGORY_PG
         assert result.drops.snapshot() == expected_drops(not_allowlisted=CATEGORY_NOT_ALLOWLISTED)
+        assert (result.drops.unjoined, result.drops.unspliced) == (0, 0)
 
-    async def test_gateway_mode_without_postgres_ships_category_lines_unspliced(
+    async def test_gateway_mode_without_postgres_ships_all_http_lines_byte_identical(
         self, fake_gateway: Callable[..., Path], tmp_path: Path
     ) -> None:
         result = await _replay_bootstrap(fake_gateway, tmp_path, wire_format="gateway")
@@ -400,7 +555,11 @@ class TestCategoryKeyedReplay:
             result.process._on_stderr_line(line)
 
         spooled = [s.encode() for s in result.spool.read_batch(max_lines=100)[0]]
-        assert spooled == [line for line in originals if classify(line).keep]
+        kept = [line for line in originals if classify(line).keep]
+        _assert_gateway_mode_lines(spooled, kept)
+        http_lines = [line for line in kept if b'"event":"http.' in line]
+        assert len(http_lines) == 7
+        assert all(line in spooled for line in http_lines)  # requests and disconnect included
         assert result.drops.snapshot() == expected_drops(
             postgres_disabled=CATEGORY_PG, not_allowlisted=CATEGORY_NOT_ALLOWLISTED
         )

@@ -24,12 +24,13 @@ Startup behaviour:
 seed's ``admin_api`` bind (default 127.0.0.1:8081).
 
 When the seed enables recording, each gateway stderr line is classified; the audit and
-session lines it keeps are appended (category-keyed lines spliced in ``legacy`` wire-format
-mode, web-app lines enriched) to a bounded :class:`Spool` under ``<data_dir>/spool``, and the
-rest are counted and dropped. A :class:`Shipper` task (run by ``main``) delivers batches to the
-configured recording sink when ``GWOPS_RECORDING_TOKEN`` is set; without it, lines spool
-locally (with a warning) until a restart supplies the token. Recording settings are read once
-at startup.
+session lines it keeps are appended (in ``legacy`` wire-format mode category-keyed lines are
+rewritten and each request's ``http.*`` events become one line, those not shipped being
+counted ``legacy_merged``; web-app lines are enriched) to a bounded :class:`Spool` under
+``<data_dir>/spool``, and the rest are counted and dropped. A :class:`Shipper` task (run by
+``main``) delivers batches to the configured recording sink when ``GWOPS_RECORDING_TOKEN`` is
+set; without it, lines spool locally (with a warning) until a restart supplies the token.
+Recording settings are read once at startup.
 
 Independently of recording, every stderr line whose gateway logger is ``system`` is relayed to
 gwops' stdout log as a ``gateway.system`` event (:func:`relay_system_line`); no other stderr
@@ -389,7 +390,9 @@ async def bootstrap(
     drops = DropCounters()
     splice = (
         LegacySplice(
-            on_shim_failed=drops.count_shim_failed, on_unspliced=drops.count_unspliced
+            on_shim_failed=drops.count_shim_failed,
+            on_unspliced=drops.count_unspliced,
+            on_unjoined=drops.count_unjoined,
         )
         if wire_format == "legacy"
         else None
@@ -425,13 +428,16 @@ async def bootstrap(
     enrich_active = spool is not None and bool(state.recording.receiver_url)
 
     def record(target: Spool, raw: bytes) -> None:
-        """Spool a kept line (spliced, enriched when active); count a dropped one."""
+        """Spool a kept line (spliced, enriched when active); count a dropped or merged one."""
         verdict = classify(raw, postgres=postgres)
         if not verdict.keep:
             assert verdict.reason is not None  # Verdict refuses a drop without a reason
             drops.count(verdict.reason)
             return
         line = splice.apply(raw, verdict.obj) if splice is not None and verdict.obj else raw
+        if line is None:
+            drops.count_legacy_merged()
+            return
         if enrich_active and verdict.obj:
             line = webapp_index.enrich(line, verdict.obj)
         try:

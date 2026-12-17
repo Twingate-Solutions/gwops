@@ -41,6 +41,8 @@ def test_take_changed_returns_the_counts_once_per_change() -> None:
         "enrich_failed": 0,
         "shim_failed": 0,
         "unspliced": 0,
+        "unjoined": 0,
+        "legacy_merged": 0,
     }
     assert counters.take_changed() is None
     counters.count(DropReason.NOT_JSON)
@@ -51,6 +53,8 @@ def test_take_changed_returns_the_counts_once_per_change() -> None:
         "enrich_failed": 0,
         "shim_failed": 0,
         "unspliced": 0,
+        "unjoined": 0,
+        "legacy_merged": 0,
     }
 
 
@@ -77,6 +81,8 @@ def test_an_enrich_failure_alone_triggers_the_periodic_log() -> None:
         "enrich_failed": 1,
         "shim_failed": 0,
         "unspliced": 0,
+        "unjoined": 0,
+        "legacy_merged": 0,
     }
     assert counters.take_changed() is None
 
@@ -104,6 +110,8 @@ def test_a_shim_failure_alone_triggers_the_periodic_log() -> None:
         "enrich_failed": 0,
         "shim_failed": 1,
         "unspliced": 0,
+        "unjoined": 0,
+        "legacy_merged": 0,
     }
     assert counters.take_changed() is None
 
@@ -118,6 +126,8 @@ def test_take_changed_reports_enrich_and_shim_failures_together() -> None:
         "enrich_failed": 1,
         "shim_failed": 2,
         "unspliced": 0,
+        "unjoined": 0,
+        "legacy_merged": 0,
     }
 
 
@@ -145,6 +155,8 @@ def test_an_unspliced_count_alone_triggers_the_periodic_log() -> None:
         "enrich_failed": 0,
         "shim_failed": 0,
         "unspliced": 1,
+        "unjoined": 0,
+        "legacy_merged": 0,
     }
     assert counters.take_changed() is None
 
@@ -184,3 +196,54 @@ def test_count_accepts_a_batch_size() -> None:
     counters.count(DropReason.SPOOL_FAILED, 5)
     counters.count(DropReason.SPOOL_FAILED)
     assert counters.snapshot()["spool_failed"] == 6
+
+
+def test_legacy_merged_is_counted_apart_from_the_drop_reasons() -> None:
+    counters = DropCounters()
+    counters.count_legacy_merged()
+    counters.count_legacy_merged()
+    assert counters.legacy_merged == 2
+    assert counters.snapshot() == _ZERO
+    assert "legacy_merged" not in counters.snapshot()
+
+
+def test_a_legacy_merged_count_alone_does_not_trigger_the_periodic_log() -> None:
+    counters = DropCounters()
+    counters.count_legacy_merged()
+    assert counters.take_changed() is None
+
+
+def test_take_changed_reports_the_current_legacy_merged_count_with_another_change() -> None:
+    counters = DropCounters()
+    counters.count_legacy_merged()
+    counters.count_legacy_merged()
+    counters.count(DropReason.NOT_JSON)
+    changed = counters.take_changed()
+    assert changed is not None
+    assert changed["legacy_merged"] == 2
+    counters.count_legacy_merged()
+    assert counters.take_changed() is None
+
+
+def test_unjoined_responses_are_counted_apart_from_the_drop_reasons() -> None:
+    counters = DropCounters()
+    counters.count_unjoined()
+    counters.count_unjoined()
+    assert counters.unjoined == 2
+    assert counters.unspliced == 0
+    assert counters.snapshot() == _ZERO
+    assert "unjoined" not in counters.snapshot()
+
+
+def test_an_unjoined_count_alone_triggers_the_periodic_log() -> None:
+    counters = DropCounters()
+    counters.count_unjoined()
+    assert counters.take_changed() == {
+        **_ZERO,
+        "enrich_failed": 0,
+        "shim_failed": 0,
+        "unspliced": 0,
+        "unjoined": 1,
+        "legacy_merged": 0,
+    }
+    assert counters.take_changed() is None

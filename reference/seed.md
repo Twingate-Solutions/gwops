@@ -233,7 +233,7 @@ Delivery of session recordings and audit lines to a recording receiver. Off by d
 | `enabled` | boolean | `false` | `true` requires `receiver_url`. | yes (takes effect at restart) |
 | `receiver_url` | string | `null` | Base URL of the recording receiver; gwops POSTs to `<url>/ingest`. Scheme `http` or `https`. | no |
 | `spool_max_bytes` | integer | `268435456` (256 MiB) | At least `16777216` (16 MiB). | yes (takes effect at restart) |
-| `wire_format` | string | `legacy` | `legacy` or `gateway`. `legacy` adds `logger` and `message` to category-keyed recording and HTTP audit lines; `gateway` sends every line exactly as the gateway wrote it. See [Wire-format modes](recording-wire-format.md#wire-format-modes). | no |
+| `wire_format` | string | `legacy` | `legacy` or `gateway`. `legacy` rewrites category-keyed lines for a receiver that reads logger-keyed lines: recording lines gain `logger` and `message`, each request's `http.*` events become one `API request completed` or `API request failed` line, and a connection start gains `resource_type` and `resource_address`. `gateway` sends every line exactly as the gateway wrote it and needs a receiver that reads the `http.*` events. See [Wire-format modes](recording-wire-format.md#wire-format-modes). | no |
 | `ship_postgres` | boolean | `false` | `true` also ships PostgreSQL audit (`pg.*`) lines. Requires `wire_format: gateway` and an `https://` `receiver_url`. | no |
 
 Notes:

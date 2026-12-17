@@ -27,13 +27,14 @@ With recording on, gwops keeps these shapes and drops everything else:
 | Ships | Logger-keyed (`logger`, `message`) | Category-keyed (`category`, `event`) |
 | --- | --- | --- |
 | Session recordings | `session_recording`; an `asciicast` field holding a string | `session_recording`; an `asciicast` field holding a string |
-| HTTP audit lines (web apps and Kubernetes API calls) | `audit`; message `API request completed` or `API request failed`, no `asciicast` | `audit`; event `API request completed` or `API request failed`, no `asciicast` |
-| Connection starts | `system`; message `Authenticated connection` | Always logger-keyed |
+| HTTP audit lines (web apps and Kubernetes API calls) | `audit`; message `API request completed` or `API request failed`, no `asciicast` | `audit`; events `http.request`, `http.response` and `http.disconnect`, no `asciicast` |
+| Connection starts | `system`; message `Authenticated connection` | Always logger-keyed; the resource is in a nested `resource` object |
 | PostgreSQL audit lines | Not emitted | `audit`; an event starting `pg.`; shipped only when [PostgreSQL shipping](#postgresql-audit) is on |
 
 Not shipped, and counted as `not_allowlisted` in `/status` `shipper.dropped_lines`:
 
-- SSH audit events such as `SSH connection established` and `SSH connection closed`.
+- SSH audit events such as `SSH connection established` and `SSH connection closed`, and the
+  `ssh.*` events.
 - Every other `system` line: the gateway's operational log, including reverse-proxy errors.
 
 PostgreSQL audit lines that are withheld because PostgreSQL shipping is off are counted as
@@ -42,8 +43,15 @@ PostgreSQL audit lines that are withheld because PostgreSQL shipping is off are 
 
 Kept lines ship as the gateway wrote them, with two possible additions. A web app's
 `Authenticated connection` line gains a `gwops` object naming the app and its TLS modes and
-ports. In `legacy` wire-format mode (the default), a category-keyed recording or HTTP audit line
-gains `logger` and `message` members; see [Choose a wire format](#choose-a-wire-format).
+ports. In `legacy` wire-format mode (the default), category-keyed lines are rewritten so that a
+receiver that reads the logger-keyed lines reads them: recordings gain `logger` and `message`, a
+request's `http.*` events become one `API request completed` or `API request failed` line, and a
+connection start gains `resource_type` and `resource_address`; see
+[Choose a wire format](#choose-a-wire-format).
+
+> **Note:** No gateway release writes the category-keyed shape yet. The pinned `2.0.0` writes
+> logger-keyed lines, which ship unchanged in both modes. The category-keyed layouts in these
+> docs are built from gateway source, not captured output.
 
 > **Note:** whether recording is on or off, gwops relays the gateway's operational (`system`)
 > lines to `docker logs` as `gateway.system` events, including each `Authenticated connection`
@@ -185,9 +193,11 @@ product has been tested against the shipper.
 
 Gatorcast is a separate recording-ingest and playback service that implements this contract.
 To use it, set `recording.receiver_url` to its base URL and `GWOPS_RECORDING_TOKEN` to its
-ingest token. A Gatorcast release that predates category-keyed line support needs
-`wire_format: legacy`; one with that support works with `gateway`. PostgreSQL audit needs
-Gatorcast 0.8.0 or later.
+ingest token. Use `wire_format: legacy` with Gatorcast 0.8.0. It does not read the `http.*`
+events, the `http` object on Kubernetes recordings or the nested `resource` of a connection
+start, so in `gateway` mode it would lose that data from a gateway that writes them. PostgreSQL
+audit needs Gatorcast 0.8.0 or later and `wire_format: gateway`. With a gateway that writes the
+`http.*` events, 0.8.0 therefore cannot store PostgreSQL audit and HTTP audit at the same time.
 
 ### 2. Turn recording on in the seed
 
@@ -207,18 +217,27 @@ cross the network in cleartext.
 
 #### Choose a wire format
 
-`recording.wire_format` decides what the receiver gets for category-keyed lines. It is
-seed-only and read at startup.
+`recording.wire_format` decides what the receiver gets for category-keyed lines and for web-app
+and Kubernetes connection starts. It is seed-only and read at startup.
 
 | Value | Pick it when | Sent |
 | --- | --- | --- |
-| `legacy` (default) | The receiver keys on `logger` and `message`: any receiver written to the contract's logger-keyed shapes. | Category-keyed recording and HTTP audit lines with `logger` and `message` added; logger-keyed lines unchanged. No PostgreSQL audit. |
-| `gateway` | The receiver understands category-keyed lines, such as Gatorcast with category-keyed line support. | Every line exactly as the gateway wrote it. |
+| `legacy` (default) | The receiver keys on `logger` and `message`: any receiver written to the contract's logger-keyed shapes. | Category-keyed recording lines with `logger` and `message` added (Kubernetes recordings also gain `request_id`, `method`, `url` and `proto`). One `API request completed` or `API request failed` line per request, built from its `http.*` events. Connection starts with `resource_type` and `resource_address` added. Other logger-keyed lines unchanged. No PostgreSQL audit. |
+| `gateway` | The receiver reads the category-keyed lines: the `http.*` events, the `http` object on Kubernetes recordings and the nested `resource` of a connection start. | Every line exactly as the gateway wrote it. |
 
-A receiver that does not understand category-keyed lines needs `legacy`: in `gateway` mode it
+A receiver that does not read the category-keyed lines needs `legacy`: in `gateway` mode it
 receives lines with no `logger`, may accept them with a `2xx` and not store them, and gwops
-cannot tell. A receiver that understands both shapes works with either value; with `legacy` it
-sees lines that carry both `logger` and `category`.
+cannot tell. A receiver that reads both shapes works with either value; with `legacy` it sees
+lines that carry both `logger` and `category`.
+
+`legacy` mode cannot restore every field gateway `2.0.0` wrote: `remote_addr`, the panic value of
+a failed request, `user` on a connection start, the SSH channel `type`, `source` and `target`,
+and an encoded slash in a request path are not in the gateway's lines. A failure after a
+`kubectl exec` upgrade is not visible, and a request's headers are missing from its line after
+an eviction or over 64 KiB. The complete list is in
+[Recording wire format](../reference/recording-wire-format.md#what-legacy-cannot-restore). In
+`gateway` mode a request arrives as separate `http.request` (headers) and `http.response`
+(status) lines that the receiver joins by `http.id`.
 
 Lines already spooled keep the form they were spooled in when you change the value.
 
@@ -310,6 +329,8 @@ curl -s -H "Authorization: Bearer $TOKEN" $BASE/status | jq .shipper
   "enrich_failed": 0,
   "shim_failed": 0,
   "unspliced": 0,
+  "unjoined": 0,
+  "legacy_merged": 1840,
   "enrichment": {"active": true, "last_update_at": "2026-10-08T18:56:40+00:00", "apps": 2},
   "last_success_at": "2026-10-08T18:56:49+00:00"
 }
@@ -319,15 +340,18 @@ curl -s -H "Authorization: Bearer $TOKEN" $BASE/status | jq .shipper
 - `shipping` is `true`. `false` means `GWOPS_RECORDING_TOKEN` was not set at startup.
 - `wire_format` is the mode you set. `shim_failed` and `unspliced` stay `0`; a nonzero value
   means lines were shipped without the `legacy` members (see
-  [Log events](../reference/log-events.md#recording-delivery)).
+  [Log events](../reference/log-events.md#recording-delivery)). `unjoined` counts `legacy`
+  responses shipped without their request's headers. `legacy_merged` counts the `http.request`
+  and `http.disconnect` lines `legacy` mode does not ship; it rises with every request and is not
+  a fault.
 - Open an SSH session through the gateway, run a few commands and exit. `pending_lines` rises
   and drains back to 0, and `last_success_at` advances.
 - On the receiver, the session's `session_recording` lines appear, together with its
   `Authenticated connection` line.
 
 Delivery failures are logged as `shipper.post_rejected` (with the receiver's status code) or
-`shipper.post_failed` (connection error or timeout). Every 300 s, when a count changed, gwops
-logs `shipper.lines_dropped` with the drop counts.
+`shipper.post_failed` (connection error or timeout). Every 300 s, when a count other than
+`legacy_merged` changed, gwops logs `shipper.lines_dropped` with the counts.
 
 ## Roll back
 

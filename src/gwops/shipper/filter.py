@@ -3,8 +3,10 @@
 The gateway emits two line shapes. A logger-keyed line carries a `logger` name (`system`,
 `audit`, `session_recording`) and a `message`. A category-keyed line carries no `logger`; its
 `category` (`audit`, `session_recording`) and `event` identify it. A line with both keys is
-classified as logger-keyed. PostgreSQL audit events (`pg.*`) are category-keyed and are kept
-only when the caller opts in with `postgres=True`; otherwise they drop as `postgres_disabled`.
+classified as logger-keyed. HTTP audit is logger-keyed as `API request completed` / `API request
+failed` and category-keyed as the `http.request`, `http.response` and `http.disconnect` events.
+PostgreSQL audit events (`pg.*`) are category-keyed and are kept only when the caller opts in
+with `postgres=True`; otherwise they drop as `postgres_disabled`.
 """
 
 import json
@@ -51,6 +53,7 @@ _AUTHENTICATED = "Authenticated connection"
 # Category-keyed shape: `category` and `event` values.
 _AUDIT_CATEGORY = "audit"
 _RECORDING_CATEGORY = "session_recording"
+_HTTP_EVENTS = frozenset({"http.request", "http.response", "http.disconnect"})
 _POSTGRES_EVENTS = frozenset(
     {
         "pg.connect",
@@ -76,8 +79,8 @@ def _allowlisted(obj: dict[str, Any], *, postgres: bool) -> Verdict:
     is kept.
 
     Category-keyed (no `logger` key): a `session_recording` line whose `asciicast` is a string
-    is kept; an `audit` line without `asciicast` whose event is an HTTP audit message is kept;
-    an `audit` line whose event is a `pg.*` event is kept when `postgres` is true and dropped
+    is kept; an `audit` line without `asciicast` whose event is an `http.*` event is kept; an
+    `audit` line whose event is a `pg.*` event is kept when `postgres` is true and dropped
     as `postgres_disabled` otherwise. A non-string `category` or `event` counts as absent.
 
     Anything else is dropped as `not_allowlisted`. The `version` field is never consulted.
@@ -102,7 +105,7 @@ def _allowlisted(obj: dict[str, Any], *, postgres: bool) -> Verdict:
     if category == _RECORDING_CATEGORY and isinstance(obj.get("asciicast"), str):
         return Verdict(keep=True, obj=obj)
     if category == _AUDIT_CATEGORY and isinstance(event, str):
-        if "asciicast" not in obj and event in _HTTP_AUDIT_MESSAGES:
+        if "asciicast" not in obj and event in _HTTP_EVENTS:
             return Verdict(keep=True, obj=obj)
         if event in _POSTGRES_EVENTS:
             return Verdict(keep=True, obj=obj) if postgres else _POSTGRES_DISABLED
