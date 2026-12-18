@@ -41,7 +41,7 @@ def gateway_capabilities(version: str | None = None) -> Capabilities:
     """Return the capabilities of the wrapped gateway binary.
 
     Args:
-        version: The raw gateway version string (for example ``"2.0.0-dev-5ed8e12"``).
+        version: The raw gateway version string (for example ``"3.0.0"``).
             When omitted, reads ``GWOPS_GATEWAY_VERSION`` via
             :class:`~gwops.settings.GwopsSettings`.
 

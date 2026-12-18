@@ -13,7 +13,7 @@ The image runs two programs.
 
 | Program | What it is | How it runs |
 | --- | --- | --- |
-| The gateway binary | The official, unmodified Twingate Gateway, copied out of the `twingate/gateway` image pinned to tag `2.0.0` and its image-index digest. It terminates Client TLS on port 8443 and proxies SSH, Kubernetes API and web-app traffic to the upstreams. | Started by gwops as `/usr/local/bin/gateway start --config /run/gateway/config.yaml`, as a child process with piped stdout and stderr. |
+| The gateway binary | The official, unmodified Twingate Gateway, copied out of the `twingate/gateway` image pinned to tag `3.0.0` and its image-index digest. It terminates Client TLS on port 8443 and proxies SSH, Kubernetes API and web-app traffic to the upstreams. | Started by gwops as `/usr/local/bin/gateway start --config /run/gateway/config.yaml`, as a child process with piped stdout and stderr. |
 | gwops | A Python 3.12 asyncio control plane. It owns everything around the binary: certificates, the Twingate tenant objects, the rendered config, the binary's lifecycle, recording delivery and an admin API. | The container entrypoint, `python -m gwops`, so it is PID 1. It runs as uid/gid 10001. |
 
 The gateway binary is deliberately treated as a black box. It has three gaps that shape the

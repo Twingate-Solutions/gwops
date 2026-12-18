@@ -43,7 +43,7 @@ class GwopsSettings(BaseSettings):
     # GWOPS_RECONCILE_TICK_SECONDS.
     reconcile_tick_seconds: float = 600.0
 
-    # Wrapped gateway binary version (e.g. "2.0.0"), set at image build time. Reported
+    # Wrapped gateway binary version (e.g. "3.0.0"), set at image build time. Reported
     # in /status, never enforced. Empty outside the built image. GWOPS_GATEWAY_VERSION.
     gateway_version: str = ""
 

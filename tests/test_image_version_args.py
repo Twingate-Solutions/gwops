@@ -152,29 +152,29 @@ class TestBuildImagesWorkflowTagTrigger:
         assert "gateway_digest" in inputs, "inputs must have gateway_digest"
         assert "tag_latest" in inputs, "inputs must have tag_latest"
 
-    def test_gateway_tag_input_defaults_to_2_0_0(self) -> None:
-        """Gateway tag input default must be the pinned 2.0.0."""
+    def test_gateway_tag_input_defaults_to_3_0_0(self) -> None:
+        """Gateway tag input default must be the pinned 3.0.0."""
         triggers = self._triggers()
         default = triggers["workflow_dispatch"]["inputs"]["gateway_tag"]["default"]
-        assert default == "2.0.0", f"gateway_tag default must be 2.0.0, got {default}"
+        assert default == "3.0.0", f"gateway_tag default must be 3.0.0, got {default}"
 
     def test_gateway_digest_input_has_correct_default(self) -> None:
         """Gateway digest input default must match the pinned digest."""
         triggers = self._triggers()
         default = triggers["workflow_dispatch"]["inputs"]["gateway_digest"]["default"]
-        expected = "sha256:4993a7db015f7c2091d55f1c7a36c3e0c277137cb9937a46e9ced2c17456a6d1"
+        expected = "sha256:fd82e379d2ab058e8d12603dacd2f0344f4115299f92d1b89d72d7e7f872849c"
         assert default == expected, f"gateway_digest default mismatch: {default}"
 
     def test_gateway_tag_fallback_in_validate_step(self) -> None:
-        """Validate step must use gateway_tag input with 2.0.0 fallback."""
+        """Validate step must use gateway_tag input with 3.0.0 fallback."""
         text = self._text(_BUILD_IMAGES)
-        assert "inputs.gateway_tag || '2.0.0'" in text, \
-            "validate step must use inputs.gateway_tag || '2.0.0' pattern"
+        assert "inputs.gateway_tag || '3.0.0'" in text, \
+            "validate step must use inputs.gateway_tag || '3.0.0' pattern"
 
     def test_gateway_digest_fallback_in_validate_step(self) -> None:
         """Validate step must use gateway_digest input with pinned digest fallback."""
         text = self._text(_BUILD_IMAGES)
-        expected_digest = "sha256:4993a7db015f7c2091d55f1c7a36c3e0c277137cb9937a46e9ced2c17456a6d1"
+        expected_digest = "sha256:fd82e379d2ab058e8d12603dacd2f0344f4115299f92d1b89d72d7e7f872849c"
         assert f"inputs.gateway_digest || '{expected_digest}'" in text, \
             f"validate step must use inputs.gateway_digest || '{expected_digest}' pattern"
 

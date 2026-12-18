@@ -86,7 +86,7 @@ def _docker(
 # --- base image (built once) ---------------------------------------------------------
 
 # Same pin as the Dockerfile (tests/test_pin.py asserts the match).
-_DEFAULT_GATEWAY_DIGEST = "sha256:4993a7db015f7c2091d55f1c7a36c3e0c277137cb9937a46e9ced2c17456a6d1"
+_DEFAULT_GATEWAY_DIGEST = "sha256:fd82e379d2ab058e8d12603dacd2f0344f4115299f92d1b89d72d7e7f872849c"
 
 # lego pin (tag + image-index digest). Lives only in the Dockerfile and here;
 # tests/test_pin.py asserts the two agree.
@@ -114,7 +114,7 @@ def base_image() -> str:
     _docker(
         "build",
         "--build-arg",
-        f"GATEWAY_TAG={os.environ.get('GATEWAY_TAG', '2.0.0')}",
+        f"GATEWAY_TAG={os.environ.get('GATEWAY_TAG', '3.0.0')}",
         "--build-arg",
         f"GATEWAY_DIGEST={os.environ.get('GATEWAY_DIGEST', _DEFAULT_GATEWAY_DIGEST)}",
         "--build-arg",

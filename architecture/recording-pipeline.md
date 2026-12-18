@@ -21,7 +21,7 @@ A **logger-keyed** line has a `logger` key and a `message`:
 | Logger | Carries |
 | --- | --- |
 | `system` | Operational logs: startup, listeners, certificate reloads, proxy errors, and one `Authenticated connection` line per authenticated client connection |
-| `audit` | Audit events: SSH connection established and closed, and per-request HTTP audit (`API request completed`, `API request failed`) for Kubernetes and web-app traffic. This is what gateway `2.0.0` writes. |
+| `audit` | Audit events: SSH connection established and closed, and per-request HTTP audit (`API request completed`, `API request failed`) for Kubernetes and web-app traffic. This is what gateway `2.0.0` wrote and what `legacy` mode sends. |
 | `session_recording` | Session recordings: `session recording` segments and a final `session finished` line, each with an `asciicast` string |
 
 A **category-keyed** line has no `logger` key and no `message`. Its `category` and `event` identify
@@ -37,9 +37,9 @@ writes the category-keyed shape writes `Authenticated connection` with `conn_id`
 `resource` object (`id`, `type`, `address`) and no `user`. In a category-keyed line `version` is
 the schema version of the line (`"1"`), not the gateway version.
 
-No gateway release writes the category-keyed shape yet. The pinned `2.0.0` writes logger-keyed
-lines. The category-keyed layouts in these docs are built from gateway source, not from captured
-output.
+The pinned `3.0.0` writes the category-keyed shape for audit and recording lines, and the
+logger-keyed shape for `system` lines. Gateway `2.0.0` wrote logger-keyed lines throughout. The
+category-keyed layouts in these docs are built from gateway source, not from captured output.
 
 The binary can route each logger to stderr, stdout or a file, but gwops renders no `log.*.output`
 setting, so all three stay on stderr. The renderer always sets the recording segment size
@@ -197,7 +197,7 @@ from the held `http.request`, and JSON-encoded from the parsed line.
 | Recording, `asciicast_final` is `true` | `session_recording` | `session finished` |
 | Recording, otherwise | `session_recording` | `session recording` |
 
-The joined line has the members a receiver that reads only the 2.0.0 shapes expects:
+The joined line has the members a receiver that reads only the gateway `2.0.0` logger-keyed shapes expects:
 `request.headers` comes from the held `http.request`, `response.status_code` and
 `response.headers` from the `http.response` (`status_code` is `0` when the line has none), and
 `url` is `http.path` percent-encoded plus `?` and `http.query`. The exact members are in
@@ -238,9 +238,8 @@ included, and nothing is held. Logger-keyed lines are byte-identical in both mod
 connection line described above. The mode is read once at startup; lines already spooled keep the
 form they were spooled in.
 
-> **Note:** The category-keyed shapes are built from gateway source. No gateway release writes
-> them yet, and the pinned `2.0.0` writes logger-keyed lines, which pass through unchanged in both
-> modes.
+> **Note:** The category-keyed shapes are built from gateway source, not captured output.
+> Logger-keyed lines, which are what gateway `2.0.0` wrote, pass through unchanged in both modes.
 
 ## Enrichment
 
@@ -263,7 +262,8 @@ same parsed line, so it does not depend on the members the splice added.
 ```
 
 A gateway `2.0.0` line has the type and address as `resource_type` and `resource_address` and a
-`user` object; enrichment treats both forms the same.
+`user` object; the pinned `3.0.0` has the nested `resource` and no `user`. Enrichment treats both
+forms the same.
 
 | Field | Meaning |
 | --- | --- |

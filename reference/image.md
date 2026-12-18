@@ -166,7 +166,7 @@ changing it. See [Health and observability](../architecture/health-and-observabi
 
 | Argument | Default | Constraint (the build fails otherwise) | Meaning |
 | --- | --- | --- | --- |
-| `GATEWAY_TAG` | `2.0.0` | `^2\.[0-9]+\.[0-9]+(-dev-[0-9a-f]{7,40})?$` (so `latest`, `dev`, `2`, `2.0` and 1.x are refused) | Tag of `twingate/gateway` used as the binary source. Baked into the image as `GWOPS_GATEWAY_VERSION`. |
+| `GATEWAY_TAG` | `3.0.0` | `^3\.[0-9]+\.[0-9]+(-dev-[0-9a-f]{7,40})?$` (so `latest`, `dev`, `3`, `3.0`, 2.x and 1.x are refused) | Tag of `twingate/gateway` used as the binary source. Baked into the image as `GWOPS_GATEWAY_VERSION`. |
 | `GATEWAY_DIGEST` | the pinned image-index digest | Non-empty, `sha256:<64 hex>` | The binary is copied from `twingate/gateway:$GATEWAY_TAG@$GATEWAY_DIGEST`. |
 | `LEGO_TAG` | `v5.5.2` | `^v5\.[0-9]+\.[0-9]+$` | Tag of `goacme/lego` used as the binary source. |
 | `LEGO_DIGEST` | the pinned image-index digest | Non-empty, `sha256:<64 hex>` | The binary is copied from `goacme/lego:$LEGO_TAG@$LEGO_DIGEST`. |
@@ -180,8 +180,8 @@ wrong `GWOPS_GATEWAY_VERSION` over the binary. `make verify-pin` (run by `make i
 
 ```sh
 docker build \
-  --build-arg GATEWAY_TAG=2.0.0 \
-  --build-arg GATEWAY_DIGEST=sha256:4993a7db015f7c2091d55f1c7a36c3e0c277137cb9937a46e9ced2c17456a6d1 \
+  --build-arg GATEWAY_TAG=3.0.0 \
+  --build-arg GATEWAY_DIGEST=sha256:fd82e379d2ab058e8d12603dacd2f0344f4115299f92d1b89d72d7e7f872849c \
   -t gwops-gateway:dev .
 ```
 
@@ -191,11 +191,11 @@ See [Build and publish](../operations/build-and-publish.md).
 
 | Binary | Source image | Tag | Image-index digest |
 | --- | --- | --- | --- |
-| Twingate Gateway | `twingate/gateway` | `2.0.0` | `sha256:4993a7db015f7c2091d55f1c7a36c3e0c277137cb9937a46e9ced2c17456a6d1` |
+| Twingate Gateway | `twingate/gateway` | `3.0.0` | `sha256:fd82e379d2ab058e8d12603dacd2f0344f4115299f92d1b89d72d7e7f872849c` |
 | lego | `goacme/lego` | `v5.5.2` | `sha256:1944e8c36055beec47c7de6f15202b41128be75eea0ffa257f0c14d93c5155fd` |
 | Python base image | `python` | `3.12-slim` | `sha256:12316debbfb86890f6b2d825820612741ba527ad5a44e3902759141d572bfe8f` |
 
-gwops renders only the gateway 2.0 configuration schema. The gateway binary has no
+gwops renders only the configuration schema introduced in gateway 2.0, which `3.0.0` accepts. The gateway binary has no
 config-validate subcommand, no SIGHUP reload and no recording sink; gwops pre-flights candidate
 configs by spawning the binary, drain-restarts it on config changes and reads recordings from its
 stderr. The pin lives in several files that must change together; `tests/test_pin.py` checks that

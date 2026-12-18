@@ -14,7 +14,8 @@ Code: [`src/gwops/renderer/render.py`](../src/gwops/renderer/render.py),
 
 ## Rendering
 
-gwops renders only the gateway 2.0 config schema; the image refuses to build against a 1.x binary.
+gwops renders only the config schema introduced in gateway 2.0, which `3.0.0` accepts; the image refuses
+to build against a 1.x or 2.x binary.
 The config is written to `/run/gateway/config.yaml` (tmpfs). A private-mode render with one
 Kubernetes cluster and one web app looks like this:
 

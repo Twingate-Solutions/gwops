@@ -49,13 +49,15 @@ request's `http.*` events become one `API request completed` or `API request fai
 connection start gains `resource_type` and `resource_address`; see
 [Choose a wire format](#choose-a-wire-format).
 
-> **Note:** No gateway release writes the category-keyed shape yet. The pinned `2.0.0` writes
-> logger-keyed lines, which ship unchanged in both modes. The category-keyed layouts in these
-> docs are built from gateway source, not captured output.
+> **Note:** The pinned gateway `3.0.0` writes the category-keyed shape. Gateway `2.0.0` wrote
+> logger-keyed lines, and `legacy` mode sends that shape. The category-keyed layouts in these
+> docs are built from gateway source, not captured output. No released Gatorcast reads the
+> `http.*` events, so `legacy`, the default, is the mode to use with it.
 
 > **Note:** whether recording is on or off, gwops relays the gateway's operational (`system`)
 > lines to `docker logs` as `gateway.system` events, including each `Authenticated connection`
-> line with the user's id, username and groups. Audit lines (HTTP and SSH) and session
+> line. Gateway `3.0.0` writes it with `conn_id` and the resource and no user; gateway `2.0.0`
+> included the user's id, username and groups. Audit lines (HTTP and SSH) and session
 > recordings never appear in `docker logs`: gwops logs only their metadata (`gateway.line` with a
 > byte count and `content: "[suppressed]"`). The recording pipeline is the only way gateway audit
 > and recording data leaves the container. See
@@ -230,7 +232,7 @@ receives lines with no `logger`, may accept them with a `2xx` and not store them
 cannot tell. A receiver that reads both shapes works with either value; with `legacy` it sees
 lines that carry both `logger` and `category`.
 
-`legacy` mode cannot restore every field gateway `2.0.0` wrote: `remote_addr`, the panic value of
+`legacy` mode cannot restore every field gateway `2.0.0` wrote (the logger-keyed shape it reproduces): `remote_addr`, the panic value of
 a failed request, `user` on a connection start, the SSH channel `type`, `source` and `target`,
 and an encoded slash in a request path are not in the gateway's lines. A failure after a
 `kubectl exec` upgrade is not visible, and a request's headers are missing from its line after

@@ -8,15 +8,16 @@ Every input to the image is pinned:
 
 | Input | Pinned to | Where the pin lives |
 | --- | --- | --- |
-| Twingate Gateway (`twingate/gateway`) | `2.0.0` and its image-index digest; accepted tags are `2.X.Y` or a preview `2.X.Y-dev-<git sha>` | `Dockerfile`, `Makefile`, `.github/workflows/build-images.yml`, `tests/test_image_smoke.py` |
+| Twingate Gateway (`twingate/gateway`) | `3.0.0` and its image-index digest; accepted tags are `3.X.Y` or a preview `3.X.Y-dev-<git sha>` | `Dockerfile`, `Makefile`, `.github/workflows/build-images.yml`, `tests/test_image_smoke.py` |
 | lego (`goacme/lego`) | `v5.5.2` and its digest; accepted tags are `v5.X.Y` | `Dockerfile`, `tests/test_image_smoke.py` |
 | Python base image (`python`) | `3.12-slim` and its image-index digest | `Dockerfile`, `tests/test_image_smoke.py`, and the regeneration command in the `requirements.lock` header |
 | Python dependencies | Exact versions | `pyproject.toml` and the hashed `requirements.lock` |
 | GitHub Actions | Full commit SHA on every `uses:` | `.github/workflows/` |
 
-The build refuses a floating gateway or lego tag such as `latest`, `dev`, `2` or `2.0`, an empty
+The build refuses a floating gateway or lego tag such as `latest`, `dev`, `3` or `3.0`, an empty
 digest for any of the three images, and a gateway or lego digest that is not `sha256:<64 hex>`.
-gwops renders only the gateway's 2.0 configuration schema, so 1.x binaries cannot be built in.
+gwops renders only the configuration schema introduced in gateway 2.0, which `3.0.0` accepts. The
+build refuses 1.x and 2.x binaries.
 `tests/test_pin.py` checks that the copies of every pin agree and that every `FROM` is pinned by
 digest.
 
@@ -85,13 +86,13 @@ backup taken before the upgrade.
 
 ### Move the gateway pin (forks)
 
-Do this only for a newer 2.x release, or for a preview only when it carries a fix gwops needs.
+Do this only for a newer 3.x release, or for a preview only when it carries a fix gwops needs.
 
 1. **Resolve the digest** of the tag you want. Pin the image-index digest, not a
    platform-specific one:
 
    ```sh
-   docker buildx imagetools inspect twingate/gateway:<2.X.Y> --format '{{json .Manifest}}'
+   docker buildx imagetools inspect twingate/gateway:<3.X.Y> --format '{{json .Manifest}}'
    ```
 
    The `digest` field of the output is the value to pin.

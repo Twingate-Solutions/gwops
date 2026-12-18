@@ -263,8 +263,9 @@ With the default `recording.wire_format: legacy`, every kept line carries `logge
 | Connection starts | `logger` `system` and `message` `Authenticated connection` | Always logger-keyed. A gateway that writes the nested form puts the resource in `resource` (`type`, `address`) and has no `user`. |
 | PostgreSQL audit | `category` `audit` and `event` starting `pg.` | Only with `wire_format: gateway` and `ship_postgres: true`. |
 
-No gateway release writes the category-keyed lines yet; the pinned `2.0.0` writes logger-keyed
-lines, which both modes ship unchanged.
+The pinned `3.0.0` writes the category-keyed lines. `legacy` mode sends the logger-keyed shape
+gateway `2.0.0` wrote, so a receiver that reads only that shape keeps working. `gateway` mode needs
+a receiver that reads the `http.*` events; no Gatorcast release does yet.
 
 > **Security:** `pg.*` lines carry SQL text, bind parameters and function arguments unredacted,
 > including role passwords. If you ship PostgreSQL audit, restrict its index to the people who may

@@ -1,12 +1,12 @@
 PYTHON ?= python
 
 # Image build knobs; override on the command line, e.g.
-# `make image GATEWAY_TAG=2.0.0 GATEWAY_DIGEST=sha256:<64 hex>`.
+# `make image GATEWAY_TAG=3.0.0 GATEWAY_DIGEST=sha256:<64 hex>`.
 # Pin tag and digest together, never `latest`; the Dockerfile rejects any tag that is not
-# 2.X.Y or 2.X.Y-dev-<git sha>.
+# 3.X.Y or 3.X.Y-dev-<git sha>.
 IMAGE ?= gwops-gateway:dev
-GATEWAY_TAG ?= 2.0.0
-GATEWAY_DIGEST ?= sha256:4993a7db015f7c2091d55f1c7a36c3e0c277137cb9937a46e9ced2c17456a6d1
+GATEWAY_TAG ?= 3.0.0
+GATEWAY_DIGEST ?= sha256:fd82e379d2ab058e8d12603dacd2f0344f4115299f92d1b89d72d7e7f872849c
 
 .PHONY: lint test verify-pin image preflight-ci integration-webapp
 

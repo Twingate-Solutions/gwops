@@ -21,17 +21,17 @@ on:
   workflow_dispatch:
     inputs:
       gateway_tag:
-        # The wrapped gateway binary: 2.X.Y or 2.X.Y-dev-<git sha>, never `latest` or a
+        # The wrapped gateway binary: 3.X.Y or 3.X.Y-dev-<git sha>, never `latest` or a
         # floating tag. The Dockerfile rejects anything else. Independent of this image's
         # own :latest tag. Keep equal to the Dockerfile pin.
         description: "twingate/gateway image tag to wrap"
-        default: "2.0.0"
+        default: "3.0.0"
         type: string
       gateway_digest:
         # Image-index digest of gateway_tag; preview tags are re-pushable, so the digest
         # fixes the bytes.
         description: "twingate/gateway image-index digest (sha256:<64 hex>)"
-        default: "sha256:4993a7db015f7c2091d55f1c7a36c3e0c277137cb9937a46e9ced2c17456a6d1"
+        default: "sha256:fd82e379d2ab058e8d12603dacd2f0344f4115299f92d1b89d72d7e7f872849c"
         type: string
       tag_latest:
         # Publishing :latest moves what `compose.yaml` pulls, so it is opt-in.
@@ -101,14 +101,14 @@ jobs:
 
       - name: Validate gateway tag and digest
         env:
-          GATEWAY_TAG: ${{ inputs.gateway_tag || '2.0.0' }}
-          GATEWAY_DIGEST: ${{ inputs.gateway_digest || 'sha256:4993a7db015f7c2091d55f1c7a36c3e0c277137cb9937a46e9ced2c17456a6d1' }}
+          GATEWAY_TAG: ${{ inputs.gateway_tag || '3.0.0' }}
+          GATEWAY_DIGEST: ${{ inputs.gateway_digest || 'sha256:fd82e379d2ab058e8d12603dacd2f0344f4115299f92d1b89d72d7e7f872849c' }}
         run: |
           set -euo pipefail
 
-          # Validate tag format: 2.X.Y or 2.X.Y-dev-<git sha>
-          if ! printf %s "$GATEWAY_TAG" | grep -Ezq '^2\.[0-9]+\.[0-9]+(-dev-[0-9a-f]{7,40})?$'; then
-            echo "ERROR: GATEWAY_TAG must be 2.X.Y or 2.X.Y-dev-<git sha>, got '$GATEWAY_TAG'" >&2
+          # Validate tag format: 3.X.Y or 3.X.Y-dev-<git sha>
+          if ! printf %s "$GATEWAY_TAG" | grep -Ezq '^3\.[0-9]+\.[0-9]+(-dev-[0-9a-f]{7,40})?$'; then
+            echo "ERROR: GATEWAY_TAG must be 3.X.Y or 3.X.Y-dev-<git sha>, got '$GATEWAY_TAG'" >&2
             exit 1
           fi
 
@@ -127,8 +127,8 @@ jobs:
 
       - name: Build and push
         env:
-          GATEWAY_TAG: ${{ inputs.gateway_tag || '2.0.0' }}
-          GATEWAY_DIGEST: ${{ inputs.gateway_digest || 'sha256:4993a7db015f7c2091d55f1c7a36c3e0c277137cb9937a46e9ced2c17456a6d1' }}
+          GATEWAY_TAG: ${{ inputs.gateway_tag || '3.0.0' }}
+          GATEWAY_DIGEST: ${{ inputs.gateway_digest || 'sha256:fd82e379d2ab058e8d12603dacd2f0344f4115299f92d1b89d72d7e7f872849c' }}
           TAG_LATEST: ${{ inputs.tag_latest || 'false' }}
         uses: docker/build-push-action@10e90e3645eae34f1e60eeb005ba3a3d33f178e8  # v6.19.2
         with:
@@ -148,7 +148,7 @@ jobs:
 
       - name: Job summary
         env:
-          GATEWAY_TAG: ${{ inputs.gateway_tag || '2.0.0' }}
+          GATEWAY_TAG: ${{ inputs.gateway_tag || '3.0.0' }}
           TAG_LATEST: ${{ inputs.tag_latest || 'false' }}
           GWOPS_VERSION: ${{ steps.version.outputs.version }}
           REF_TYPE: ${{ github.ref_type }}

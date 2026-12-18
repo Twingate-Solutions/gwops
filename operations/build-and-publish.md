@@ -34,12 +34,12 @@ resolves to the pinned digest, then builds `gwops-gateway:dev` with the pinned t
 `make` is not always available (for example on Windows). The equivalent commands:
 
 ```sh
-docker buildx imagetools inspect twingate/gateway:2.0.0 --format '{{json .Manifest}}'
+docker buildx imagetools inspect twingate/gateway:3.0.0 --format '{{json .Manifest}}'
 # the "digest" field must equal the pinned GATEWAY_DIGEST
 
 docker build \
-  --build-arg GATEWAY_TAG=2.0.0 \
-  --build-arg GATEWAY_DIGEST=sha256:4993a7db015f7c2091d55f1c7a36c3e0c277137cb9937a46e9ced2c17456a6d1 \
+  --build-arg GATEWAY_TAG=3.0.0 \
+  --build-arg GATEWAY_DIGEST=sha256:fd82e379d2ab058e8d12603dacd2f0344f4115299f92d1b89d72d7e7f872849c \
   --build-arg GWOPS_VERSION=0.0.0-local \
   -t gwops-gateway:dev .
 ```
@@ -48,7 +48,7 @@ The build arguments:
 
 | Argument | Default | Notes |
 | --- | --- | --- |
-| `GATEWAY_TAG` | `2.0.0` | Must be `2.X.Y` or `2.X.Y-dev-<git sha>`. Also baked in as `GWOPS_GATEWAY_VERSION`, which `/status` reports. |
+| `GATEWAY_TAG` | `3.0.0` | Must be `3.X.Y` or `3.X.Y-dev-<git sha>`. Also baked in as `GWOPS_GATEWAY_VERSION`, which `/status` reports. |
 | `GATEWAY_DIGEST` | the pinned digest | Must be `sha256:<64 hex>`. Docker pulls by digest, so a tag that does not match its digest bakes the wrong version label over the binary; `verify-pin` catches that. |
 | `LEGO_TAG` | `v5.5.2` | Must be `v5.X.Y`. |
 | `LEGO_DIGEST` | the pinned digest | Must be `sha256:<64 hex>`. |
@@ -114,7 +114,7 @@ The `build-images` workflow builds the image and pushes it to GHCR as
 
      | Input | Default | Meaning |
      | --- | --- | --- |
-     | `gateway_tag` | `2.0.0` | The gateway tag to wrap. Same rules as the build argument. |
+     | `gateway_tag` | `3.0.0` | The gateway tag to wrap. Same rules as the build argument. |
      | `gateway_digest` | the pinned digest | Its image-index digest. The workflow checks that the tag resolves to it. |
      | `tag_latest` | `false` | Also publish `:latest`. |
 
@@ -155,7 +155,7 @@ docker compose up -d
 curl -s -H "Authorization: Bearer $TOKEN" $BASE/status | jq .capabilities
 ```
 
-- The image environment includes `GWOPS_GATEWAY_VERSION=2.0.0` (or the tag you built).
+- The image environment includes `GWOPS_GATEWAY_VERSION=3.0.0` (or the tag you built).
 - `capabilities.gateway_version` in `/status` matches it.
 - `docker compose ps` shows the container `(healthy)`.
 

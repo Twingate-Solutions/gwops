@@ -135,16 +135,17 @@ every other line before the spool. The gateway writes two line shapes, and the f
 both.
 
 - **Logger-keyed.** The line has a `logger` key (`system`, `audit` or `session_recording`) and a
-  `message`. This is what gateway `2.0.0` writes.
+  `message`. Gateway `2.0.0` wrote this shape for every line, and `legacy` mode sends it. Gateway
+  `3.0.0` writes it only for `system` lines.
 - **Category-keyed.** The line has no `logger` key. Its `category` (`audit` or
   `session_recording`) and `event` identify it, and it has no `message`, `levelname` or `caller`.
-  A gateway release that writes this shape also writes `Authenticated connection` as a
-  logger-keyed `system` line, with its resource in a nested `resource` object.
+  Gateway `3.0.0` writes this shape for audit and recording lines, and writes
+  `Authenticated connection` as a logger-keyed `system` line, with `conn_id` and its resource in a
+  nested `resource` object.
 
-> **Note:** No gateway release writes the category-keyed shape yet. The pinned gateway `2.0.0`
-> writes logger-keyed lines only. The category-keyed samples on this page are built from gateway
-> source, not captured from a running gateway. Expect the layout to be re-checked against the
-> first release that writes it.
+> **Note:** The category-keyed samples on this page are built from gateway source, not captured
+> from a running gateway. Expect the layout to be re-checked against captured gateway `3.0.0`
+> output.
 
 A line with both `logger` and `category` is classified by its `logger` alone.
 
@@ -181,7 +182,7 @@ milliseconds), `logger`, `message` and `version`; most also carry `caller`. A ca
 carries `ts`, `category`, `event` and `version`, and a top-level `conn_id`. Treat any field not
 listed here as optional and expect new fields over time.
 
-The logger-keyed examples below are from gateway `2.0.0`, pretty-printed and with long values
+The logger-keyed examples below are what gateway `2.0.0` wrote and what `legacy` mode sends, pretty-printed and with long values
 trimmed. On the wire each is one line. Category-keyed samples follow them under [Category-keyed
 lines](#category-keyed-lines).
 
@@ -383,7 +384,7 @@ carries the base fields above and an `http` object with `id`, `method`, `proto`,
 | `event` | Written | Fields beyond the base |
 | --- | --- | --- |
 | `http.request` | When the request arrives | `http.headers`: the request headers |
-| `http.response` | When the response ends, or at the `101` response of an upgrade | `http.duration_ms`. `http.status_code` and `http.headers` (the response headers), both absent when no response was sent. A top-level `error` (`internal_error` or `aborted`) on a failure. |
+| `http.response` | When the response ends, or at the `101` response of an upgrade | `http.duration_ms`. `http.status_code` and `http.headers` (the response headers), both absent when no response was sent. `http.trailers` (the response trailers, for example gRPC's `grpc-status`) when the response had any. A top-level `error` (`internal_error` or `aborted`) on a failure. |
 | `http.disconnect` | When the handler panics after an upgrade | A top-level `error` of `internal_error`. |
 
 - **Join by `http.id`.** The request headers (`User-Agent`, `Kubectl-Command` and the rest) are
@@ -393,7 +394,8 @@ carries the base fields above and an `http` object with `id`, `method`, `proto`,
   when there is none.
 - Header values are lists of strings.
 - The values of the `Authorization`, `Proxy-Authorization`, `Cookie` and `Set-Cookie` headers are
-  written by the gateway as `REDACTED`; other header values are not redacted.
+  written by the gateway as `REDACTED`; other header values are not redacted. Trailer values are
+  not redacted except for those four names. `legacy` mode leaves the trailers inside `http`.
 - There is no `requested_at`, `remote_addr` or panic value on these lines.
 - A request that is upgraded (`kubectl exec`) has its `http.response` at the `101`. Its recording
   lines follow, and an `http.disconnect` follows only if the handler later panics.
@@ -518,7 +520,7 @@ were spooled in, so a change applies to new lines only.
 > **Note:** `gateway` mode needs a receiver that reads the `http.*` events, the `http` object on
 > Kubernetes recordings and the nested `resource` of a connection start. Check that your receiver
 > does before you set it. Gatorcast 0.8.0 reads none of them. `legacy` is the mode for a receiver
-> that reads only the logger-keyed lines gateway `2.0.0` writes.
+> that reads only the logger-keyed lines gateway `2.0.0` wrote.
 
 ### What `legacy` adds
 
@@ -590,7 +592,7 @@ the version check. It is the only logger-keyed line `legacy` mode changes, and t
 
 #### What `legacy` cannot restore
 
-The gateway no longer writes some fields that gateway `2.0.0` wrote. `legacy` mode does not
+The gateway no longer writes some fields that gateway `2.0.0` wrote (the pinned `3.0.0` does not). `legacy` mode does not
 invent them:
 
 - `remote_addr` on HTTP audit and Kubernetes recording lines, and the panic value of a failed
@@ -695,12 +697,12 @@ gwops redacts nothing: it sends lines as the gateway wrote them. Treat the recei
   on screen, such as secrets printed by a command;
 - request header values: `request.headers` on logger-keyed lines, `http.headers` on
   `http.request` lines and, in `legacy` mode, `request.headers` on the joined line. They hold API
-  keys and any other header the client sent. A gateway release that writes category-keyed lines
+  keys and any other header the client sent. Gateway `3.0.0`, which writes category-keyed lines,
   writes `REDACTED` for `Authorization`, `Proxy-Authorization` and `Cookie` values; on
   logger-keyed lines, treat those values as present;
 - response header values: `response.headers` on logger-keyed lines, `http.headers` on
-  `http.response` lines. `Set-Cookie` is likewise redacted by the gateway only on category-keyed
-  lines;
+  `http.response` lines, and the trailers in `http.trailers`. `Set-Cookie` is likewise redacted by
+  the gateway only on category-keyed lines;
 - on PostgreSQL audit lines, SQL text, bind parameters and function arguments, including role
   passwords;
 - the request path and query: the full `url`, including its query string, on logger-keyed

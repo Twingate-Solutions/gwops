@@ -42,10 +42,10 @@ gwops puts in its own log, whether recording is on or off:
 
 Each `gateway.system` event carries every field of the gateway's JSON line as a top-level key:
 `ts`, `levelname`, `logger` (always `system`), `caller`, `message`, `version`, and any others the
-line has. An `Authenticated connection` line from gateway `2.0.0` includes a `user` object (`id`,
-`username`, `groups`), `conn_id`, `resource_type` and `resource_address`, so user identity appears
-in `docker logs`. A gateway that writes the nested form has `conn_id` and a `resource` object
-(`id`, `type`, `address`) and no `user`. The relay logs the line as the gateway wrote it, without
+line has. An `Authenticated connection` line from gateway `3.0.0` has `conn_id` and a nested `resource`
+object (`id`, `type`, `address`) and no `user`. A gateway `2.0.0` line includes a `user` object
+(`id`, `username`, `groups`), `conn_id`, `resource_type` and `resource_address`, so with that
+gateway user identity appears in `docker logs`. The relay logs the line as the gateway wrote it, without
 the members `legacy` mode adds to the shipped copy.
 
 - A gateway field named `event`, `level`, `timestamp`, `exc_info`, `stack_info` or `exception` is
@@ -56,7 +56,7 @@ the members `legacy` mode adds to the shipped copy.
   `[REDACTED]`.
 
 ```json
-{"levelname": "info", "ts": "2026-10-15T09:00:05.120Z", "logger": "system", "caller": "frontend/conn.go:226", "message": "Authenticated connection", "version": "2.0.0", "user": {"id": "VXNlcjox", "username": "alice@example.com", "groups": ["Platform Engineers", "twingate:authenticated"]}, "conn_id": "5d7c1f0e-8a3b-4c2d-9e41-000000000001", "resource_type": "SSH", "resource_address": "web-1.internal.example.com:22", "event": "gateway.system", "level": "info", "timestamp": "2026-10-15T09:00:05.121004Z"}
+{"levelname": "info", "ts": "2026-10-15T09:00:05.120Z", "logger": "system", "caller": "frontend/conn.go:226", "message": "Authenticated connection", "version": "3.0.0", "conn_id": "5d7c1f0e-8a3b-4c2d-9e41-000000000001", "resource": {"id": "UmVzb3VyY2U6MQ==", "type": "SSH", "address": "web-1.internal.example.com:22"}, "event": "gateway.system", "level": "info", "timestamp": "2026-10-15T09:00:05.121004Z"}
 ```
 
 ## Startup and lifecycle

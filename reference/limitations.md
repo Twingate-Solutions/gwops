@@ -8,8 +8,6 @@ group links the page that explains the mechanism.
 - The published image is `linux/amd64` only. ARM hosts, including Apple Silicon without
   emulation, cannot run it. See [Image reference](image.md#published-image).
 - Upstream addresses and aliases are host names or IPv4 literals. IPv6 literals are not accepted.
-- The base image (`python:3.12-slim`) is not pinned by digest, so a rebuild can pick up a newer
-  base and trust store.
 
 ## Gateway binary
 
@@ -22,7 +20,8 @@ Mechanism: [Gateway process](../architecture/gateway-process.md).
   drain-restart, which drops the gateway's open connections. Certificate renewals hot-reload
   without a restart.
 - The binary has no recording sink. gwops reads recordings from its stderr.
-- gwops renders only the gateway 2.0 configuration schema; 1.x binaries are refused at build.
+- gwops renders only the configuration schema introduced in gateway 2.0, which `3.0.0` accepts;
+  1.x and 2.x binaries are refused at build.
 - If gwops' reader of a gateway output pipe fails (`gateway.reader_died`), nothing reads that pipe
   afterwards and the gateway blocks once it fills. Restart the container.
 
@@ -52,9 +51,10 @@ Mechanism: [Recording pipeline](../architecture/recording-pipeline.md).
   receiver that reads the `http.*` events, the `http` object on Kubernetes recordings and the
   nested `resource` of a connection start; Gatorcast 0.8.0 reads none of them. `legacy` mode is the
   default for that reason.
-- **No gateway release writes the category-keyed lines yet.** The pinned `2.0.0` writes
-  logger-keyed lines. The category-keyed samples in these docs are built from gateway source, not
-  captured output, and gwops' handling of them has not run against a released gateway.
+- **The category-keyed samples are built from source.** The pinned `3.0.0` writes category-keyed
+  audit and recording lines. The samples in these docs are built from gateway source, not captured
+  output. `gateway` mode needs a receiver that reads the `http.*` events, and no Gatorcast
+  release does yet.
 - **`legacy` mode cannot restore everything gateway `2.0.0` wrote.** `remote_addr`, the panic value
   of a failed request, `user` on connection lines, the SSH channel `type`, `source` and `target`
   and an encoded slash in a request path are absent from the gateway's lines. A failure after an

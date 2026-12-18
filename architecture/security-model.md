@@ -127,7 +127,7 @@ The image and the shipped `compose.yaml` together:
 | No privilege escalation | `compose.yaml` `security_opt: ["no-new-privileges:true"]` |
 | Writable paths | Only `/data` and two tmpfs mounts, `/run/gateway` and `/tmp` |
 | Admin and metrics ports | Published on host loopback only |
-| Pinned inputs | The gateway (`2.0.0`) and lego (`v5.5.2`) are copied from their official images by tag and digest, and the build refuses floating tags for them; the `python:3.12-slim` base image is pinned by digest; Python dependencies are installed from the hash-locked `requirements.lock` with `--require-hashes` |
+| Pinned inputs | The gateway (`3.0.0`) and lego (`v5.5.2`) are copied from their official images by tag and digest, and the build refuses floating tags for them; the `python:3.12-slim` base image is pinned by digest; Python dependencies are installed from the hash-locked `requirements.lock` with `--require-hashes` |
 
 The compose-level controls are not part of the image; keep them if you write your own deployment.
 

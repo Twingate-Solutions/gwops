@@ -8,7 +8,7 @@
 > use is governed by the [Apache License 2.0](LICENSE), including its "AS IS", no-warranty
 > (Section 7), and limitation-of-liability (Section 8) terms.
 
-This image runs the official Twingate Gateway binary (`twingate/gateway`, pinned to 2.0.0) under
+This image runs the official Twingate Gateway binary (`twingate/gateway`, pinned to 3.0.0) under
 **gwops**, a Python asyncio control plane that runs as PID 1 in the container. gwops manages the
 gateway's certificates, keeps the Twingate resources it fronts in sync with a declarative seed
 file, renders and supervises the gateway's configuration, and exposes a small admin API. You
@@ -104,7 +104,7 @@ fronts one SSH host, from an empty directory to a working `ssh` session.
 
 ## Pinned versions
 
-- Gateway binary: `twingate/gateway:2.0.0`, pinned by tag and image-index digest.
+- Gateway binary: `twingate/gateway:3.0.0`, pinned by tag and image-index digest.
 - ACME client: `goacme/lego:v5.5.2`, pinned by tag and digest.
 - Base image: `python:3.12-slim`, pinned by tag and digest.
 - Python dependencies: exact versions in `pyproject.toml`, installed from the hash-locked

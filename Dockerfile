@@ -2,13 +2,13 @@
 #
 # gwops gateway image: multi-stage, non-root. Wraps the Twingate gateway binary, copied
 # from the official image and pinned by tag and index digest:
-#     docker build --build-arg GATEWAY_TAG=2.0.0 --build-arg GATEWAY_DIGEST=sha256:<64 hex> .
+#     docker build --build-arg GATEWAY_TAG=3.0.0 --build-arg GATEWAY_DIGEST=sha256:<64 hex> .
 
 # Official gateway image tag and index digest, used only as a binary source. Pin both,
 # never `latest` or a floating tag: preview tags can be re-pushed, so the digest is what
 # fixes the bytes.
-ARG GATEWAY_TAG=2.0.0
-ARG GATEWAY_DIGEST=sha256:4993a7db015f7c2091d55f1c7a36c3e0c277137cb9937a46e9ced2c17456a6d1
+ARG GATEWAY_TAG=3.0.0
+ARG GATEWAY_DIGEST=sha256:fd82e379d2ab058e8d12603dacd2f0344f4115299f92d1b89d72d7e7f872849c
 
 # lego (ACME client), copied from the official goacme/lego image and pinned by tag and
 # digest. The binary is /lego in that image.
@@ -42,15 +42,15 @@ FROM python:${PYTHON_TAG}@${PYTHON_DIGEST:?PYTHON_DIGEST_must_be_set_to_sha256:6
 # Upstream has no `--version` flag, so the build arg is the source of truth for
 # GWOPS_GATEWAY_VERSION, baked as ENV (not left as ARG) so it is present in the running
 # container. gwops reports it in /status and never enforces it.
-ARG GATEWAY_TAG=2.0.0
-ARG GATEWAY_DIGEST=sha256:4993a7db015f7c2091d55f1c7a36c3e0c277137cb9937a46e9ced2c17456a6d1
+ARG GATEWAY_TAG=3.0.0
+ARG GATEWAY_DIGEST=sha256:fd82e379d2ab058e8d12603dacd2f0344f4115299f92d1b89d72d7e7f872849c
 # Refuse any tag that is not a v2 release or a pinned v2 preview: `latest`, `dev`, `2`,
 # `2.0` or a tag with embedded newlines would resolve to whatever the registry currently
 # points at, defeating the pin. The digest must be a full sha256 so the pin cannot fall
 # back to the mutable tag. gwops renders only the 2.0 config schema. The build fails
 # otherwise.
-RUN printf %s "${GATEWAY_TAG}" | grep -Ezq '^2\.[0-9]+\.[0-9]+(-dev-[0-9a-f]{7,40})?$' \
-    || { echo "ERROR: GATEWAY_TAG must be 2.X.Y or 2.X.Y-dev-<git sha>, got '${GATEWAY_TAG}'" >&2; exit 1; }
+RUN printf %s "${GATEWAY_TAG}" | grep -Ezq '^3\.[0-9]+\.[0-9]+(-dev-[0-9a-f]{7,40})?$' \
+    || { echo "ERROR: GATEWAY_TAG must be 3.X.Y or 3.X.Y-dev-<git sha>, got '${GATEWAY_TAG}'" >&2; exit 1; }
 RUN printf %s "${GATEWAY_DIGEST}" | grep -Ezq '^sha256:[0-9a-f]{64}$' \
     || { echo "ERROR: GATEWAY_DIGEST must be sha256:<64 hex>, got '${GATEWAY_DIGEST}'" >&2; exit 1; }
 ENV GWOPS_GATEWAY_VERSION=${GATEWAY_TAG}

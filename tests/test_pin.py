@@ -127,7 +127,7 @@ def test_dockerfile_checks_digest_format() -> None:
     assert pattern == _DIGEST_RE.pattern
 
 
-@pytest.mark.parametrize("tag", ["2.0.0", "2.0.0-dev-5ed8e12", "2.13.4", "2.0.0-dev-" + "a" * 40])
+@pytest.mark.parametrize("tag", ["3.0.0", "3.0.0-dev-0b9fa71", "3.13.4", "3.0.0-dev-" + "a" * 40])
 def test_guard_accepts(tag: str) -> None:
     assert _dockerfile_guard_regex().fullmatch(tag)
 
@@ -136,16 +136,18 @@ def test_guard_accepts(tag: str) -> None:
     "tag",
     [
         "1.1.0",
+        "2.0.0",
+        "2.2.0-dev-b071343",
+        "4.0.0",
         "dev",
         "latest",
-        "2",
-        "2.0",
-        "2.0.0-dev",
-        "3.0.0",
-        "2.0.0-dev-abc",
-        "2.0.0-dev-5ED8E12",
-        "2.0.0-dev-" + "a" * 41,
-        "2.0.0 ",
+        "3",
+        "3.0",
+        "3.0.0-dev",
+        "3.0.0-dev-abc",
+        "3.0.0-dev-0B9FA71",
+        "3.0.0-dev-" + "a" * 41,
+        "3.0.0 ",
         "",
     ],
 )
@@ -520,8 +522,8 @@ def test_resolve_pinned_validates_tag_and_digest() -> None:
     assert "grep -Ezq" in preflight_text, \
         "resolve-pinned job must use grep -Ezq for validation"
     # Must check tag format like build-images.yml does
-    assert r"^2\.[0-9]" in preflight_text, \
-        "resolve-pinned job must validate tag format (2.X.Y or 2.X.Y-dev-<sha>)"
+    assert r"^3\.[0-9]" in preflight_text, \
+        "resolve-pinned job must validate tag format (3.X.Y or 3.X.Y-dev-<sha>)"
 
 
 def test_resolve_pinned_extracts_from_dockerfile() -> None:
